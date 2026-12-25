@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { protectedRelative } = require("./private-paths");
 const {
   PROJECT_ROOT, PROPOSALS_DIR, BACKUPS_DIR
 } = require("./config");
@@ -15,7 +16,12 @@ function safeTarget(relativePath) {
     throw new Error("Path is outside the project.");
   }
   const forbidden = /(^|[\\/])(\.env[^\\/]*|node_modules|\.git|wa-profile|sessions|screenshots)([\\/]|$)/i;
-  if (forbidden.test(rel)) throw new Error("This path is protected.");
+  if (forbidden.test(rel) || protectedRelative(rel)) throw new Error("This path is protected.");
+  let current = PROJECT_ROOT;
+  for (const segment of rel.split(path.sep)) {
+    current = path.join(current, segment);
+    if (fs.lstatSync(current).isSymbolicLink()) throw new Error("Symlinks are not permitted.");
+  }
   return target;
 }
 
@@ -63,4 +69,4 @@ function applyProposal(id) {
   return { proposal, backupName };
 }
 
-module.exports = { saveProposal, listProposals, applyProposal };
+module.exports = { saveProposal, listProposals, applyProposal, safeTarget };

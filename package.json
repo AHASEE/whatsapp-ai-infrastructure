@@ -2,11 +2,14 @@
   "name": "whatsapp-project-ai",
   "version": "1.0.0",
   "private": true,
-  "description": "Approval-based Groq coding assistant for an existing local project",
+  "description": "Combined approval-based coding and WhatsApp planning agent",
   "type": "commonjs",
   "scripts": {
     "start": "node src/cli.js",
-    "scan": "node src/cli.js --scan"
+    "scan": "node src/cli.js --scan",
+    "agent": "node src/agent-cli.js",
+    "test": "node --test test/agent.test.js test/provider.test.js test/workflows.test.js test/dashboard.test.js test/group.test.js test/group-management.test.js",
+    "dashboard": "node src/agent/dashboard.js"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
