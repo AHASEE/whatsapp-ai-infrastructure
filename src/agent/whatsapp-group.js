@@ -293,6 +293,9 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
   }
   return {
     createDiagnostic: () => controlCode,
+    // Internal access for the local group-management adapter only.
+    managementPage: () => page,
+    dismissReleaseNotes: (signal, onProgress) => dismissWhatsNew(signal, onProgress),
     async open(signal) {
       checkAbort(signal);
       // Use only the separately installed, trusted local automation dependency.
@@ -401,4 +404,9 @@ function createGroupRunner({ whatsappRoot, profileDir, uiFactory = createBrowser
   return (args, host) => runInteractiveGroup({ ...host, ...args, ui: uiFactory({ whatsappRoot, profileDir }) });
 }
 
-module.exports = { TOOL, groupArgs, createGroupRunner, runInteractiveGroup };
+function createManagementSession(options) {
+  const ui = createBrowserUI(options);
+  return { open:ui.open, close:ui.close, page:ui.managementPage, dismissReleaseNotes:ui.dismissReleaseNotes };
+}
+
+module.exports = { TOOL, groupArgs, createGroupRunner, runInteractiveGroup, createManagementSession };

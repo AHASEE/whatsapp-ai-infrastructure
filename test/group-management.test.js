@@ -1,0 +1,163 @@
+"use strict";
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const fs=require("node:fs");
+const os=require("node:os");
+const path=require("node:path");
+const {runAgent}=require("../src/agent/engine");
+const {executeTask}=require("../src/agent/runtime");
+const {createStore}=require("../src/agent/store");
+const {createRegistry}=require("../src/agent/tools");
+const {INSPECT,INVITE,normalizeInvite,createManagementRunner,createManagementUI}=require("../src/agent/whatsapp-management");
+
+const groupName="Agent Test 03", link="https://chat.whatsapp.com/FixtureOnlyInviteToken123";
+function setup(t,overrides={},enabled=true) {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"agent-management-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const assistantRoot=path.join(root,"assistant"),whatsappRoot=path.join(root,"wa");
+  fs.mkdirSync(assistantRoot);fs.mkdirSync(whatsappRoot);
+  fs.writeFileSync(path.join(whatsappRoot,"package.json"),"{}");
+  fs.writeFileSync(path.join(whatsappRoot,"server.js"),"// fixture");
+  const store=createStore(path.join(root,"state"));
+  const steps=[];
+  let opened=0, calls=0;
+  const defaults={open:async()=>{},waitForGroup:async()=>({inviteAvailable:true}),checkGroup:async()=>{},
+    openInvite:async()=>true,readInvite:async()=>link,close:async()=>{}};
+  const ui=Object.fromEntries(Object.entries(defaults).map(([name,fn])=>[name,async(...args)=>{
+    steps.push(name);return (overrides[name]||fn)(...args);
+  }]));
+  const managementRunner=enabled ? createManagementRunner({whatsappRoot,profileDir:path.join(root,"profile"),
+    uiFactory:()=>{opened++;return ui;}}) : undefined;
+  const registry=createRegistry({assistantRoot,whatsappRoot,store,managementRunner});
+  const run=(name,options={},args={groupName})=>executeTask({registry,store,chat:async()=>{
+    if(++calls!==1)throw new Error("Management must be terminal");
+    return JSON.stringify({type:"tool",name,arguments:args});
+  }},{task:"Inspect or obtain authorized invite",...options});
+  return {registry,store,run,steps,get opened(){return opened;},get calls(){return calls;}};
+}
+test("management disabled by default and extra arguments are blocked",async t=>{
+  const disabled=setup(t,{},false);
+  assert.equal(disabled.registry[INVITE],undefined);
+  assert.equal((await disabled.run(INVITE)).status,"blocked");
+  for(const args of [{groupName,contacts:["fixture"]},{groupName,link},{groupName:"https://example.com"},{groupName:"1234567890"}]){
+    const f=setup(t);
+    let approvals=0;
+    assert.equal((await f.run(INVITE,{approve:async()=>{approvals++;return true;}},args)).status,"blocked");
+    assert.equal(approvals,0);assert.equal(f.opened,0);
+  }
+});
+test("inspect confirms only named group and invite control, never reads invite link",async t=>{
+  const f=setup(t);
+  let approvals=0;
+  const r=await f.run(INSPECT,{approve:async()=>{approvals++;return true;}});
+  assert.equal(r.status,"completed");
+  assert.equal(approvals,1);
+  assert.match(r.answer,/Invite via link control was visible/);
+  assert.deepEqual(f.steps,["open","waitForGroup","close"]);
+  assert.equal(f.calls,1);
+});
+
+test("invite link is returned locally after two approvals, never in task history or another model call",async t=>{
+  const f=setup(t);
+  const approvals=[];
+  const r=await f.run(INVITE,{approve:async req=>{approvals.push(req);return true;}});
+  assert.equal(r.status,"completed");
+  assert.equal(f.calls,1);
+  assert.equal(approvals.length,2);
+  assert.equal(approvals[1].arguments.action,"view_group_invite_link");
+  assert.equal(approvals[1].arguments.groupName,groupName);
+  assert.equal(approvals[1].arguments.output,"local_only");
+  assert.match(r.answer,new RegExp(link));
+  assert.doesNotMatch(JSON.stringify(approvals),/FixtureOnlyInviteToken123/);
+  assert.doesNotMatch(JSON.stringify(f.store.list("tasks")),/FixtureOnlyInviteToken123|Agent Test 03/);
+  assert.deepEqual(f.steps,["open","waitForGroup","checkGroup","openInvite","readInvite","close"]);
+});
+
+test("denial of first or second approval prevents reading the invite",async t=>{
+  for(const allowFirst of [false,true]){
+    const f=setup(t);
+    let n=0;
+    const r=await f.run(INVITE,{approve:async()=>++n===1&&allowFirst});
+    assert.equal(r.status,"denied");
+    assert.equal(f.steps.includes("readInvite"),false);
+    assert.equal(f.steps.includes("openInvite"),false);
+    assert.equal(f.opened,allowFirst?1:0);
+  }
+});
+test("changed group, cancellation and unsafe URL stop safely",async t=>{
+  const changed=setup(t,{checkGroup:async()=>{throw new Error("private chat details");}});
+  const r=await changed.run(INVITE,{approve:async()=>true});
+  assert.equal(r.status,"tool_error");
+  assert.doesNotMatch(r.answer,/private chat details/);
+  assert.equal(changed.steps.includes("openInvite"),false);
+  const controller=new AbortController();
+  const cancelled=setup(t);
+  let n=0;
+  const cancelledResult=await cancelled.run(INVITE,{signal:controller.signal,approve:async()=>{if(++n===2)controller.abort();return true;}});
+  assert.equal(cancelledResult.status,"cancelled");
+  assert.equal(cancelled.steps.includes("readInvite"),false);
+  const bad=setup(t,{readInvite:async()=>"https://chat.whatsapp.com.evil.example/FixtureOnlyInviteToken"});
+  const badResult=await bad.run(INVITE,{approve:async()=>true});
+  assert.equal(badResult.status,"tool_error");
+  assert.doesNotMatch(badResult.answer,/evil.example/);
+});
+test("manual opening fallback is explicit and still reads only the approved invite",async t=>{
+  const f=setup(t,{openInvite:async()=>false});
+  const progress=[];
+  const r=await f.run(INVITE,{approve:async()=>true,onProgress:msg=>progress.push(msg)});
+  assert.equal(r.status,"completed");
+  assert.ok(progress.some(msg=>msg.includes("click Invite via link yourself")));
+  assert.ok(progress.some(msg=>msg.includes("Do not click Send, Share or Reset link")));
+});
+
+test("invite URL validation accepts canonical official links and rejects non-invite URL forms",()=>{
+  assert.equal(normalizeInvite(link+"?mode=ac_t"),link);
+  for(const invalid of ["http://chat.whatsapp.com/FixtureOnlyInviteToken123",
+    "https://chat.whatsapp.com.evil.example/FixtureOnlyInviteToken123",
+    "https://chat.whatsapp.com/short",
+    link+"?x=private",link+"#fragment",link+"/other",link+" "+link,null]){
+    assert.equal(normalizeInvite(invalid),null);
+  }
+});
+
+test("browser adapter confines invite read to matching group info and scoped invite panel",async t=>{
+  let stage="info",group=groupName,closed=false;
+  const actions=[];
+  class Locator {
+    constructor(kind){this.kind=kind;}
+    filter(){return this;}
+    locator(selector){
+      if(this.kind==="heading")return new Locator("infoPanel");
+      if(this.kind==="invitePanel"&&selector.startsWith("a["))return new Locator("inviteAnchor");
+      throw new Error("Unexpected unscoped selector");
+    }
+    getByText(text){
+      if(this.kind==="header")return new Locator(text===group?"group":"missing");
+      if(this.kind==="infoPanel")return new Locator("inviteControl");
+      if(this.kind==="invitePanel")return new Locator(text==="Copy link"?"copy":"inviteHeading");
+      throw new Error("Unexpected locator");
+    }
+    async count(){return Number(this.kind==="group"||
+      ["heading","infoPanel","inviteControl"].includes(this.kind)&&stage==="info"||
+      ["invitePanel","inviteHeading","copy","inviteAnchor"].includes(this.kind)&&stage==="invite");}
+    async isVisible(){return (await this.count())===1;}
+    async boundingBox(){return {width:420,height:600};}
+    async click(){actions.push(this.kind);assert.equal(this.kind,"inviteControl");stage="invite";}
+    async getAttribute(attr){assert.equal(this.kind,"inviteAnchor");assert.equal(attr,"href");actions.push("readInviteAnchor");return link;}
+  }
+  const page={
+    url:()=>"https://web.whatsapp.com/",isClosed:()=>closed,
+    locator:sel=>new Locator(sel==="#main header"?"header":sel.startsWith("dialog")?"invitePanel":"missing"),
+    getByText:text=>new Locator(text==="Group info"?"heading":text==="Copy link"?"copy":"inviteHeading")
+  };
+  const ui=createManagementUI({},()=>({open:async()=>{},page:()=>page,dismissReleaseNotes:async()=>{},close:async()=>{closed=true;}}));
+  await ui.open();
+  assert.deepEqual(await ui.waitForGroup(groupName,undefined,()=>{}),{inviteAvailable:true});
+  assert.equal(await ui.openInvite(groupName),true);
+  assert.equal(await ui.readInvite(groupName),link);
+  assert.deepEqual(actions,["inviteControl","readInviteAnchor"]);
+  group="Different group";
+  await assert.rejects(()=>ui.readInvite(groupName),/GROUP_CHANGED/);
+  await ui.close();
+  assert.equal(closed,true);
+});

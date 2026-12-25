@@ -149,6 +149,54 @@ accessible labels and a scoped icon fallback, with manual assistance when
 the final Create control cannot be identified safely. The live path
 requires a local Windows/browser test; unit tests use mocked browser steps.
 
+## Phase 3A: existing group inspection and local invite link
+
+Group creation remains unchanged. To enable the separate management tools,
+add the following setting to the existing assistant `.env` file and restart
+the dashboard:
+
+```dotenv
+AGENT_ENABLE_WHATSAPP_MANAGEMENT=true
+```
+
+The tools reuse the same dedicated local WhatsApp browser profile. They do
+not search or collect chat contents, contacts, member names or phone numbers.
+
+First test using a small test group you own:
+
+```
+Check the existing WhatsApp group named "Agent Test 03".
+```
+
+Approve opening WhatsApp Web, manually open the intended group's chat and
+click its name/header to open **Group info**. The agent confirms the exact
+group name and reports whether a unique Invite via link control is visible.
+It does not change settings or read any member list.
+
+Next test (only for a group whose invite link you are authorized to manage):
+
+```
+Get the invite link for WhatsApp group "Agent Test 03".
+```
+
+1. Approve the initial action and open the intended group's **Group info**.
+2. Review the exact group name and grant the separate invite-link approval.
+3. The agent attempts to open the scoped **Invite via link** screen. If that
+   control cannot be located safely, follow the dashboard's manual navigation
+   instructions. Do not click Send, Share, Copy link or Reset link.
+4. It reads a single valid `https://chat.whatsapp.com/...` URL only from the
+   confirmed invite screen and displays it in the local task result.
+
+The link is sensitive: anyone with a valid invite may be able to request
+or obtain access, depending on the group's settings. Do not paste the
+link into prompts, screenshots shared with others, or source code. The
+result is terminal, not sent to the model, and not persisted in task history.
+It is retained in the current local dashboard result until the next task
+or dashboard restart. Opening an invite screen can expose or generate a
+link, so the extra approval is intentional. No reset, distribution, automatic
+member addition, group description edits or other settings changes are
+implemented in this increment. Live WhatsApp UI testing is still required.
+
 ## Tool registry
 
 | Tool | Effect | Approval |
@@ -156,6 +204,8 @@ requires a local Windows/browser test; unit tests use mocked browser steps.
 | project_inventory | Recognized source file names | No |
 | whatsapp_readiness | Checks known script presence; not live connectivity | No |
 | create_whatsapp_group (opt-in) | Interactive group creation; user selects consenting participants | Twice |
+| inspect_whatsapp_group (opt-in) | Exact selected group and invite control availability | Yes |
+| get_whatsapp_group_invite_link (opt-in) | Local-only invite URL for an authorized existing group; no reset or send | Twice |
 | read_source | Bounded allowlisted source excerpt sent to AI provider | Yes |
 | recent_task_history | Recent status, tool names and timestamps only | No |
 | save_group_invitation_draft | Local opt-in invitation draft; no send or group creation | Yes |
@@ -175,7 +225,8 @@ expire after two minutes and cannot be replayed.
 ## Data and safety
 
 - By default the agent is limited to planning and local workflows. With
-  explicit opt-in it can open the interactive group wizard described above.
+  explicit opt-in it can open the interactive group wizard and group info
+  or authorized invite-link screen described above.
   It never automatically selects or extracts contacts, reads private group
   messages, bulk-adds members, sends messages, invokes arbitrary shell
   commands, edits source files or publishes listings.

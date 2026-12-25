@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { exactKeys } = require("./engine");
 const { TOOL, groupArgs } = require("./whatsapp-group");
+const { addManagementTools } = require("./whatsapp-management");
 const { addWorkflows } = require("./workflows");
 
 // Deliberately fixed source allowlists: never expose JSON data, sessions,
@@ -64,7 +65,7 @@ function sourceArgs(args) {
   return { project: args.project, file: args.file };
 }
 
-function createRegistry({ assistantRoot, whatsappRoot, store, groupRunner }) {
+function createRegistry({ assistantRoot, whatsappRoot, store, groupRunner, managementRunner }) {
   const roots = { assistant: checkedRoot(assistantRoot), whatsapp: checkedRoot(whatsappRoot) };
   if (roots.assistant === roots.whatsapp) throw new Error("Assistant and automation roots must be different.");
   // Confirm the configured directory resembles the expected automation project.
@@ -106,8 +107,10 @@ function createRegistry({ assistantRoot, whatsappRoot, store, groupRunner }) {
       automationScripts: ["wa-login.js", "add-to-group.js", "server.js"].map(file =>
         ({ file, present: existsSource(roots, "whatsapp", file) })),
       propertyApiSourcePresent: existsSource(roots, "whatsapp", "server.js"),
-      allowedMode: groupRunner ? "interactive_group_creation" : "readiness_and_planning_only",
-      liveActionsAvailable: typeof groupRunner === "function",
+      allowedMode: typeof managementRunner === "function"
+        ? (groupRunner ? "interactive_group_creation_and_management" : "interactive_group_management")
+        : (groupRunner ? "interactive_group_creation" : "readiness_and_planning_only"),
+      liveActionsAvailable: typeof groupRunner === "function" || typeof managementRunner === "function",
       requirementsForFutureActions: ["authorized account", "specific action approval",
         "participant opt-in where applicable", "verified result"]
     })
@@ -123,6 +126,7 @@ function createRegistry({ assistantRoot, whatsappRoot, store, groupRunner }) {
       execute: groupRunner
     };
   }
+  addManagementTools(registry, managementRunner);
   if (store) addWorkflows(registry, store);
   for (const tool of Object.values(registry)) Object.freeze(tool);
   return Object.freeze(registry);
