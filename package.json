@@ -6,7 +6,9 @@
   "type": "commonjs",
   "scripts": {
     "start": "node src/cli.js",
-    "scan": "node src/cli.js --scan"
+    "scan": "node src/cli.js --scan",
+    "agent": "node src/agent-cli.js",
+    "test": "node --test test/agent.test.js test/provider.test.js"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",
