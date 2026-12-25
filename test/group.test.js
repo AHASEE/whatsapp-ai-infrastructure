@@ -433,7 +433,7 @@ test("browser adapter accepts a scoped icon-only Create button and rechecks norm
 });
 
 test("user-supplied ic-check SVG is scoped to the group form and uses automatic approval", async t => {
-  for(const wrapper of ["button","unlabelled"]) {
+  for(const wrapper of ["button","unlabelled","sibling_header"]) {
     const root=fs.mkdtempSync(path.join(os.tmpdir(),"agent-group-svg-"));
     t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
     const whatsappRoot=path.join(root,"wa"),assistantRoot=path.join(root,"assistant");
@@ -449,7 +449,7 @@ test("user-supplied ic-check SVG is scoped to the group form and uses automatic 
         or(){return this;}filter(){return this;}
         locator(selector){
           state.selectors.push(selector);
-          if(this.kind==="subject")return new Locator(selector.includes("ic-check")?"panel":"missing");
+          if(this.kind==="subject")return new Locator(selector.includes("ic-check")&&!(wrapper==="sibling_header"&&selector.includes('"New group"'))?"panel":"missing");
           if(this.kind==="panel"&&selector.includes("ic-check"))return new Locator(selector.includes("self::button")?"svgButton":"svg");
           return new Locator("missing");
         }
@@ -457,7 +457,7 @@ test("user-supplied ic-check SVG is scoped to the group form and uses automatic 
         async boundingBox(){return this.kind==="svg"?{width:24,height:24}:{width:465,height:600};}
         async count(){return Number(
           this.kind==="newChat"&&state.stage==="chat"||
-          this.kind==="newGroup"&&state.stage==="menu"||
+          this.kind==="newGroup"&&(state.stage==="menu"||(wrapper==="sibling_header"&&state.stage==="form"))||
           ["subject","panel","heading","permissions","svg"].includes(this.kind)&&state.stage==="form"||
           this.kind==="svgButton"&&wrapper==="button"&&state.stage==="form"||
           this.kind==="header"&&state.stage==="created");}
@@ -490,8 +490,24 @@ test("user-supplied ic-check SVG is scoped to the group form and uses automatic 
     });
     assert.equal(result.status,"completed",result.answer);
     assert.equal(requests[1].arguments.action,"create_group");
+    assert.equal(requests[1].arguments.control,wrapper==="button"?"SVG_BUTTON":"SVG_ICON");
     assert.deepEqual(state.clicks,["newChat","newGroup",wrapper==="button"?"svgButton":"svg"]);
     assert.ok(state.selectors.some(s=>s.includes('normalize-space(.)="ic-check"')));
     assert.equal(state.closed,true);
+  }
+});
+
+test("unverified result identifies automatic click, automatic verification and manual waiting separately", async t => {
+  for (const [overrides, code] of [
+    [{submit:async()=>{throw new Error("private browser info");}},"AUTO_CLICK_UNCONFIRMED"],
+    [{verify:async()=>{throw new Error("private browser info");}},"AUTO_VERIFY_UNCONFIRMED"],
+    [{prepareName:async()=>"manual",verify:async()=>false},"MANUAL_VERIFY_UNCONFIRMED"]
+  ]) {
+    const f=fixture(t,overrides);
+    const result=await f.run({approve:async()=>true});
+    assert.equal(result.status,"unverified");
+    assert.match(result.answer,new RegExp(code));
+    assert.doesNotMatch(result.answer,/private browser info/);
+    assert.equal(f.steps.filter(step=>step==="submit").length,code.startsWith("MANUAL")?0:1);
   }
 });

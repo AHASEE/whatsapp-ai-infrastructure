@@ -62,7 +62,15 @@ function outcome(status, message) {
 // All user-visible results are generated locally; no DOM contents or contacts
 // are passed to the model. There is exactly one possible submission.
 async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onProgress = () => {} }) {
-  let clicked = false, manualSubmission = false, stage = "OPEN";
+  let submissionState = "none", manualSubmission = false, stage = "OPEN", controlCode = "UNKNOWN";
+  function unverified() {
+    const description = submissionState === "manual_wait"
+      ? "MANUAL_VERIFY_UNCONFIRMED: Manual Create was requested; the agent did not click. The group header was not confirmed."
+      : submissionState === "auto_verify"
+        ? "AUTO_VERIFY_UNCONFIRMED: The automatic click returned, but the matching group header was not confirmed."
+        : "AUTO_CLICK_UNCONFIRMED: The automatic click did not return successfully. It may have reached WhatsApp.";
+    return outcome("unverified", description + " [Control: " + controlCode + "] Check WhatsApp manually; the agent will not retry.");
+  }
   try {
     checkAbort(signal);
     onProgress("Opening WhatsApp Web. Scan the QR code with your authorized account if needed.");
@@ -79,6 +87,11 @@ async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onP
     }
     stage = "PREPARE";
     manualSubmission = (await ui.prepareName(groupName, signal, onProgress)) === "manual";
+    // The browser adapter exposes only a fixed code, never DOM content.
+    if (typeof ui.createDiagnostic === "function") {
+      const code = ui.createDiagnostic();
+      if (typeof code === "string" && /^[A-Z_]{1,50}$/.test(code)) controlCode = code;
+    }
     checkAbort(signal);
     onProgress(manualSubmission
       ? "Group name confirmed. Automatic Create control not found. Review the group in WhatsApp and approve the manual submission here first. Do not create yet."
@@ -86,7 +99,7 @@ async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onP
     stage = "APPROVAL";
     const approved = await requestApproval({
       name: TOOL,
-      arguments: { groupName, action: manualSubmission ? "manual_create_group" : "create_group", participants: "manually selected in WhatsApp" },
+      arguments: { groupName, action: manualSubmission ? "manual_create_group" : "create_group", participants: "manually selected in WhatsApp", control: controlCode },
       description: "Approve only if you reviewed the exact group name and every selected participant explicitly opted in to this specific group. " +
         (manualSubmission ? "You will click Create yourself after approval; the agent will only observe the result." : "This will click Create once in WhatsApp, using your logged-in account.")
     });
@@ -97,12 +110,14 @@ async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onP
     checkAbort(signal);
     // After manual instructions or an automatic click, submission may have
     // happened even if verification fails or cancellation arrives.
-    clicked = true;
     if (manualSubmission) {
+      submissionState = "manual_wait";
       onProgress("Final approval received. In WhatsApp, click the green Create button or checkmark once yourself. The agent will verify the group header for up to two minutes.");
     } else {
+      submissionState = "auto_click";
       onProgress("Submitting the approved group once, then checking WhatsApp's result.");
       await ui.submit(signal, groupName);
+      submissionState = "auto_verify";
     }
     checkAbort(signal);
     if (await ui.verify(groupName, signal, manualSubmission)) {
@@ -110,10 +125,12 @@ async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onP
         (manualSubmission ? " after manual creation." : " after Create.") +
         " Check the group and its members in WhatsApp; membership was not independently verified.");
     }
-    return outcome("unverified", (manualSubmission ? "Manual creation was not confirmed." : "Create was submitted, but the new group could not be confirmed.") +
-      " Check WhatsApp manually before attempting anything again.");
+    return unverified();
   } catch (error) {
-    if (clicked) return outcome("unverified", "Create may have been submitted. Check WhatsApp manually; the agent will not retry.");
+    if (submissionState === "auto_click" && error instanceof GroupError && ["FORM_CHANGED", "CREATE_CONTROL"].includes(error.code)) {
+      return outcome("tool_error", "WhatsApp [PRECLICK_" + error.code + "]: The form or control changed before dispatch. The agent did not click Create.");
+    }
+    if (submissionState !== "none") return unverified();
     if (signal?.aborted) return outcome("cancelled", "Task cancelled before the agent clicked Create.");
     const code = error instanceof GroupError && Object.hasOwn(DIAGNOSTICS, error.code) ? error.code : stage;
     return outcome("tool_error", "WhatsApp [" + code + "]: " + DIAGNOSTICS[code] + " The agent did not click Create.");
@@ -129,7 +146,7 @@ async function oneVisible(locator) {
 }
 
 function createBrowserUI({ whatsappRoot, profileDir }) {
-  let context, page, popupClickAttempted = false;
+  let context, page, popupClickAttempted = false, controlCode = "NOT_CHECKED";
   // Union exact accessible labels with explicit title/placeholder variants.
   // Never use global generic checkmark icons, arbitrary editable fields or first().
   const nameBox = () => page.getByRole("textbox", { name: /^(?:group name|group subject|subject|type group subject here)(?: \(optional\))?$/i })
@@ -211,39 +228,52 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
     return typeof value === "string" && value.replace(/[\u200b\u200e\u200f\u2060\ufeff]/g, "").trim() === name;
   }
   async function findCreateControl() {
+    const accepted = (code, locator) => { controlCode = code; return locator; };
+    const rejected = code => { controlCode = code; return null; };
     const named = createButton();
-    if (await named.count()) return await oneVisible(named) && await named.isEnabled() ? named : null;
-    // A version of WhatsApp exposes a checkmark icon rather than a name.
-    // Only consider a real button containing a known icon within the same
-    // small panel as the exact subject field AND exact New group heading.
-    // Never target a global checkmark or an arbitrary clickable element.
-    const field = nameBox();
-    if (!await oneVisible(field)) return null;
-    // The user's live DOM uses <span aria-hidden="true"><svg><title>ic-check
-    // </title>...</svg></span> rather than a data-icon attribute. Keep that
-    // exact SVG signature within the same verified group creation panel.
-    const panel = field.locator('xpath=ancestor::*[self::div or self::section or self::form][.//*[normalize-space(.)="New group"] and (.//*[@data-icon="checkmark-medium" or @data-icon="checkmark"] or .//span[@aria-hidden="true"]/*[local-name()="svg"][./*[local-name()="title" and normalize-space(.)="ic-check"]])][1]').filter({ visible:true });
-    if (!await oneVisible(panel)) return null;
-    const box = await panel.boundingBox({ timeout:1000 }).catch(()=>null);
-    if (!box || box.width > 900 || box.height > 1200) return null;
-    if (!await oneVisible(panel.getByText("New group",{exact:true}).filter({visible:true}))) return null;
-    const iconButton = panel.locator('button:has([data-icon="checkmark-medium"]), [role="button"]:has([data-icon="checkmark-medium"]), button:has([data-icon="checkmark"]), [role="button"]:has([data-icon="checkmark"])').filter({visible:true});
-    if (await iconButton.count()) return await oneVisible(iconButton) && await iconButton.isEnabled() ? iconButton : null;
+    if (await named.count()) return await oneVisible(named) && await named.isEnabled()
+      ? accepted("NAMED_CREATE", named) : rejected("NAMED_CREATE_AMBIGUOUS_OR_DISABLED");
 
-    // SVG-only variant from the supplied DOM. Require the uniquely visible
-    // icon and the group-permissions label shown in the actual wizard.
-    if (!await oneVisible(panel.getByText("Group permissions",{exact:true}).filter({visible:true}))) return null;
-    const svgIcon = panel.locator('xpath=.//span[@aria-hidden="true"]/*[local-name()="svg"][./*[local-name()="title" and normalize-space(.)="ic-check"]]').filter({visible:true});
-    if (!await oneVisible(svgIcon)) return null;
-    const svgButton = panel.locator('xpath=.//*[self::button or @role="button"][.//span[@aria-hidden="true"]/*[local-name()="svg"][./*[local-name()="title" and normalize-space(.)="ic-check"]]]').filter({visible:true});
-    if (await svgButton.count()) return await oneVisible(svgButton) && await svgButton.isEnabled() ? svgButton : null;
-    // If WhatsApp uses an unlabelled div instead of a button, a normal
-    // click on the exact visible SVG bubbles to its nearest click handler.
-    // The icon's small size and exact container are checked; no forced click.
+    const field = nameBox();
+    if (!await oneVisible(field)) return rejected("SUBJECT_MISSING_OR_AMBIGUOUS");
+    const svgPath = './/span[@aria-hidden="true"]/*[local-name()="svg"][./*[local-name()="title" and normalize-space(.)="ic-check"]]';
+    async function smallPanel(candidate) {
+      if (!await oneVisible(candidate)) return false;
+      const box = await candidate.boundingBox({timeout:1000}).catch(()=>null);
+      return !!box && box.width > 0 && box.height > 0 && box.width <= 900 && box.height <= 1200;
+    }
+    // Keep the New group heading + subject + exact icon path for versions
+    // that put the title inside the same column.
+    let panel = field.locator('xpath=ancestor::*[self::div or self::section or self::form][.//*[normalize-space(.)="New group"] and (.//*[@data-icon="checkmark-medium" or @data-icon="checkmark"] or ' + svgPath + ')][1]').filter({visible:true});
+    const headingPanel = await smallPanel(panel) &&
+      await oneVisible(panel.getByText("New group",{exact:true}).filter({visible:true}));
+    if (headingPanel) {
+      const iconButton = panel.locator('button:has([data-icon="checkmark-medium"]), [role="button"]:has([data-icon="checkmark-medium"]), button:has([data-icon="checkmark"]), [role="button"]:has([data-icon="checkmark"])').filter({visible:true});
+      if (await iconButton.count()) return await oneVisible(iconButton) && await iconButton.isEnabled()
+        ? accepted("LEGACY_CHECKMARK_BUTTON",iconButton) : rejected("LEGACY_CHECKMARK_AMBIGUOUS_OR_DISABLED");
+    }
+
+    // On the observed UI the header can be a sibling of the form body.
+    // In that case require a unique visible New group heading on the page,
+    // then scope the exact ic-check to a SMALL ancestor of the subject
+    // containing the Group permissions label. No global icon clicks.
+    if (!headingPanel || !await oneVisible(panel.getByText("Group permissions",{exact:true}).filter({visible:true}))) {
+      if (!await oneVisible(page.getByText("New group",{exact:true}).filter({visible:true}))) return rejected("NEW_GROUP_HEADING_MISSING_OR_AMBIGUOUS");
+      panel = field.locator('xpath=ancestor::*[self::div or self::section or self::form][.//*[normalize-space(.)="Group permissions"] and ' + svgPath + '][1]').filter({visible:true});
+      if (!await smallPanel(panel)) return rejected("SUBJECT_PERMISSION_PANEL_NOT_FOUND");
+    }
+    if (!await oneVisible(panel.getByText("Group permissions",{exact:true}).filter({visible:true}))) return rejected("GROUP_PERMISSIONS_MISSING_OR_AMBIGUOUS");
+    const svgIcon = panel.locator('xpath=' + svgPath).filter({visible:true});
+    if (!await oneVisible(svgIcon)) return rejected("SVG_ICON_MISSING_OR_AMBIGUOUS");
+    const svgButton = panel.locator('xpath=.//*[self::button or @role="button"][' + svgPath + ']').filter({visible:true});
+    if (await svgButton.count()) return await oneVisible(svgButton) && await svgButton.isEnabled()
+      ? accepted("SVG_BUTTON",svgButton) : rejected("SVG_BUTTON_AMBIGUOUS_OR_DISABLED");
     const iconBox = await svgIcon.boundingBox({timeout:1000}).catch(()=>null);
-    return iconBox && iconBox.width > 0 && iconBox.width <= 48 && iconBox.height > 0 && iconBox.height <= 48 && await svgIcon.isEnabled() ? svgIcon : null;
+    return iconBox && iconBox.width > 0 && iconBox.width <= 48 && iconBox.height > 0 && iconBox.height <= 48 && await svgIcon.isEnabled()
+      ? accepted("SVG_ICON",svgIcon) : rejected("SVG_ICON_NOT_ACTIONABLE");
   }
   return {
+    createDiagnostic: () => controlCode,
     async open(signal) {
       checkAbort(signal);
       // Use only the separately installed, trusted local automation dependency.

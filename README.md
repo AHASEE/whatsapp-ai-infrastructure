@@ -128,6 +128,10 @@ reports a fixed diagnostic code, not a raw browser error:
 `GROUP_NAME` (subject fill or confirmation), or
 `FORM_CHANGED` (final form no longer matches). If submission cannot be confirmed,
 the result is **unverified**; inspect WhatsApp manually before retrying.
+The dashboard distinguishes `AUTO_CLICK_UNCONFIRMED` (automatic click did
+not return), `AUTO_VERIFY_UNCONFIRMED` (click returned, no matching header),
+and `MANUAL_VERIFY_UNCONFIRMED` (manual submission not observed). The
+approval and result show a fixed control-identification diagnostic code.
 Cancellation before submission prevents the agent clicking Create.
 Cancellation after submission cannot undo the group. Do not change the
 wizard after final approval. No contact lists, browser contents, QR codes
