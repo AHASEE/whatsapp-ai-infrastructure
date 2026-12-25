@@ -2,13 +2,14 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { exactKeys } = require("./engine");
+const { addWorkflows } = require("./workflows");
 
 // Deliberately fixed source allowlists: never expose JSON data, sessions,
 // credentials, chat exports, contact lists or arbitrary paths to the model.
 const SOURCES = Object.freeze({
   assistant: Object.freeze(["package.json", "src/cli.js", "src/config.js",
     "src/scanner.js", "src/proposals.js", "src/gemini.js", "src/groq.js",
-    "src/agent-cli.js", "src/agent/engine.js", "src/agent/tools.js"]),
+    "src/agent-cli.js", "src/agent/engine.js", "src/agent/tools.js", "src/agent/store.js", "src/agent/workflows.js", "src/agent/runtime.js", "src/agent/dashboard.js"]),
   whatsapp: Object.freeze(["package.json", "server.js", "wa-login.js",
     "group-members.js", "wa-group-scraper.js", "add-to-group.js",
     "add-contacts.js", "push-google-contacts.js"])
@@ -62,7 +63,7 @@ function sourceArgs(args) {
   return { project: args.project, file: args.file };
 }
 
-function createRegistry({ assistantRoot, whatsappRoot }) {
+function createRegistry({ assistantRoot, whatsappRoot, store }) {
   const roots = { assistant: checkedRoot(assistantRoot), whatsapp: checkedRoot(whatsappRoot) };
   if (roots.assistant === roots.whatsapp) throw new Error("Assistant and automation roots must be different.");
   // Confirm the configured directory resembles the expected automation project.
@@ -98,7 +99,7 @@ function createRegistry({ assistantRoot, whatsappRoot }) {
     }
   };
   registry.whatsapp_readiness = {
-    description: "Check which local WhatsApp tools exist and report the supported Phase 1 integration boundary. No browser, contact or message access.",
+    description: "Check which local WhatsApp tools exist and report the supported integration boundary. No browser, contact or message access.",
     schema: {}, requiresApproval: false, validate: empty,
     execute: () => ({
       automationScripts: ["wa-login.js", "add-to-group.js", "server.js"].map(file =>
@@ -110,6 +111,7 @@ function createRegistry({ assistantRoot, whatsappRoot }) {
         "participant opt-in where applicable", "verified result"]
     })
   };
+  if (store) addWorkflows(registry, store);
   for (const tool of Object.values(registry)) Object.freeze(tool);
   return Object.freeze(registry);
 }

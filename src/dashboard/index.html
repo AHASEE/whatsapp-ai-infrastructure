@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="agent-token" content="__AGENT_TOKEN__">
+<title>Combined Agent</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header><div><h1>Combined Agent</h1><p>Local coding, WhatsApp planning and property workflows</p></div><div class="status"><span class="dot"></span><span id="provider">Connecting…</span></div></header>
+<main>
+<section class="workspace">
+  <div class="card">
+    <h2>New task</h2>
+    <form id="task-form">
+      <label for="task">What should the agent do?</label>
+      <textarea id="task" maxlength="3000" rows="5" placeholder="Check both projects and suggest improvements…" required></textarea>
+      <p class="muted">Use authorized information only. Do not enter contacts, credentials or private messages.</p>
+      <div class="actions"><button type="submit" id="run">Run agent</button><button type="button" id="cancel" class="secondary" hidden>Cancel task</button></div>
+    </form>
+    <div id="error" role="alert" class="error" hidden></div>
+  </div>
+  <div class="card" id="approval" hidden aria-live="polite">
+    <h2>Approval required</h2><p id="approval-description"></p><pre id="approval-data"></pre>
+    <div class="actions"><button id="approve">Approve this action</button><button id="deny" class="secondary">Deny</button></div>
+  </div>
+  <div class="card"><div class="row"><h2>Current task</h2><span id="task-status" class="tag">Ready</span></div>
+    <h3>Plan</h3><ol id="plan"><li class="muted">No active plan</li></ol>
+    <h3>Tools</h3><ul id="events"><li class="muted">No tool calls</li></ul>
+    <h3>Result</h3><pre id="result" class="answer">Run a task to get started.</pre>
+  </div>
+</section>
+<aside>
+  <div class="card"><h2>Available tools</h2><ul id="tools" class="compact"></ul></div>
+  <div class="card"><h2>Recent tasks</h2><div id="history" class="records"></div></div>
+</aside>
+<section class="card full"><h2>Property inventory drafts</h2><p class="muted">Unverified, private drafts — not published listings.</p><div id="listings" class="records tiles"></div></section>
+<section class="card full"><h2>Saved workflow drafts</h2><div id="drafts" class="records tiles"></div></section>
+</main>
+<footer>Live WhatsApp changes, publishing, source edits and external sends are not enabled in this dashboard.</footer>
+</body></html>

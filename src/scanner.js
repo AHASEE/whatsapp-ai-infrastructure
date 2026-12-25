@@ -1,8 +1,9 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { protectedRelative } = require("./private-paths");
 const {
-  PROJECT_ROOT, INDEX_PATH, CONTEXT_PATH, MAX_CONTEXT_CHARS
+  PROJECT_ROOT, ASSISTANT_DIR, INDEX_PATH, CONTEXT_PATH, MAX_CONTEXT_CHARS
 } = require("./config");
 
 const SKIP_DIRS = new Set([
@@ -30,6 +31,8 @@ function walk(dir, out = []) {
     if (entry.name.startsWith(".") && entry.name !== ".gitignore") continue;
     if (SKIP_DIRS.has(entry.name) || SKIP_FILES.has(entry.name)) continue;
     const full = path.join(dir, entry.name);
+    const rel = path.relative(PROJECT_ROOT, full);
+    if (protectedRelative(rel) || path.relative(ASSISTANT_DIR, full) === "") continue;
     if (full.startsWith(path.join(PROJECT_ROOT, "ai-assistant") + path.sep)) continue;
     if (entry.isDirectory()) walk(full, out);
     else if (entry.isFile() && ALLOWED_EXT.has(path.extname(entry.name).toLowerCase())) {
