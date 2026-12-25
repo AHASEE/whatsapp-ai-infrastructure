@@ -1,0 +1,13 @@
+node_modules/
+.env
+data/index.json
+data/project-context.md
+data/proposals/*.json
+data/backups/
+data/logs/
+
+# Local backups and temporary tests
+*.backup
+*.before-*
+*.syntax-backup
+test-groq.js

@@ -1,0 +1,18 @@
+{
+  "name": "whatsapp-project-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Approval-based Groq coding assistant for an existing local project",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/cli.js",
+    "scan": "node src/cli.js --scan"
+  },
+  "dependencies": {
+    "@google/genai": "^3.12.0",
+    "dotenv": "^16.4.7"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
