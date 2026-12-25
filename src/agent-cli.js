@@ -7,7 +7,7 @@ async function main(){
   const runtime=loadRuntime();
   const rl=readline.createInterface({input:process.stdin,output:process.stdout});
   try{
-    console.log("Combined Agent | local workflows, review and planning");
+    console.log("Combined Agent | local workflows, review and approved actions");
     console.log("Provider: "+runtime.provider+" | /exit to quit | /tools to list tools");
     console.log("Never paste credentials, phone lists or private messages into a task.");
     async function execute(task){
@@ -20,6 +20,7 @@ async function main(){
           console.log(request.description);
           return (await rl.question("Type YES to approve this specific action: ")).trim()==="YES";
         },
+        onProgress:message=>console.log("[progress] "+safeText(message)),
         onEvent:event=>console.log("[tool] "+safeText(event.name)+": "+event.status),
         onPlan:steps=>console.log("[plan]\n"+steps.map((s,i)=>(i+1)+". "+safeText(s)).join("\n"))
       });

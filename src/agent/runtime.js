@@ -3,6 +3,7 @@ const path=require("node:path");
 const {runAgent}=require("./engine");
 const {createRegistry}=require("./tools");
 const {createStore}=require("./store");
+const {createGroupRunner}=require("./whatsapp-group");
 
 function loadRuntime(){
   const root=path.join(__dirname,"../..");
@@ -12,7 +13,10 @@ function loadRuntime(){
   const key=provider==="gemini"?process.env.GEMINI_API_KEY:process.env.GROQ_API_KEY;
   if(!key||/^put_your_/i.test(key))throw new Error("Configure the selected provider API key in .env.");
   const store=createStore(path.join(root,"data","agent"));
-  const registry=createRegistry({assistantRoot:root,whatsappRoot:process.env.PROJECT_ROOT,store});
+  const groupRunner=process.env.AGENT_ENABLE_WHATSAPP_GROUPS==="true"
+    ? createGroupRunner({whatsappRoot:process.env.PROJECT_ROOT,profileDir:path.join(root,"data","agent","whatsapp-browser")})
+    : undefined;
+  const registry=createRegistry({assistantRoot:root,whatsappRoot:process.env.PROJECT_ROOT,store,groupRunner});
   const {chat}=provider==="gemini"?require("../gemini"):require("../groq");
   return {provider,store,registry,chat};
 }

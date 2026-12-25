@@ -28,7 +28,7 @@ function createDashboard(runtime,{approvalTimeoutMs=120000}={}){
   const makeView=()=>active?{
     id:active.id,status:active.status,steps:active.steps,events:active.events,
     approval:active.approval?{id:active.approval.id,request:active.approval.request}:null,
-    result:active.result
+    progress:active.progress,result:active.result
   }:null;
   function approve(run,request){
     return new Promise(resolve=>{
@@ -46,13 +46,14 @@ function createDashboard(runtime,{approvalTimeoutMs=120000}={}){
     });
   }
   function start(task){
-    const run={id:crypto.randomUUID(),status:"running",steps:[],events:[],result:null,approval:null,controller:new AbortController()};
+    const run={id:crypto.randomUUID(),status:"running",steps:[],events:[],progress:null,result:null,approval:null,controller:new AbortController()};
     active=run;
     executeTask(runtime,{
       task,signal:run.controller.signal,
       approve:request=>approve(run,request),
       onEvent:event=>run.events.push(event),
-      onPlan:steps=>{run.steps=steps;}
+      onPlan:steps=>{run.steps=steps;},
+      onProgress:message=>{run.progress=message;}
     }).then(result=>{run.result=result;run.status=result.status;run.approval=null;})
       .catch(()=>{run.status="blocked";run.result={status:"blocked",answer:"Task failed.",events:run.events};run.approval=null;});
     return run.id;

@@ -35,7 +35,7 @@ function render(next){
   el("task-status").textContent=(active?.status||"ready").replaceAll("_"," ");
   fillList("plan",active?.steps||[],"No active plan");
   fillList("events",(active?.events||[]).map(e=>e.name+" — "+e.status),"No tool calls");
-  el("result").textContent=active?.result?active.result.answer+(active.result.historyError?"\n"+active.result.historyError:""):pending?"Agent working…":"Run a task to get started.";
+  el("result").textContent=active?.result?active.result.answer+(active.result.historyError?"\n"+active.result.historyError:""):pending?(active.progress||"Agent working…"):"Run a task to get started.";
   const approval=active?.approval;
   el("approval").hidden=!approval;
   if(approval){el("approval-description").textContent=approval.request.description;el("approval-data").textContent=JSON.stringify(approval.request.arguments,null,2);}

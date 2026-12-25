@@ -8,7 +8,7 @@
     "start": "node src/cli.js",
     "scan": "node src/cli.js --scan",
     "agent": "node src/agent-cli.js",
-    "test": "node --test test/agent.test.js test/provider.test.js test/workflows.test.js test/dashboard.test.js",
+    "test": "node --test test/agent.test.js test/provider.test.js test/workflows.test.js test/dashboard.test.js test/group.test.js",
     "dashboard": "node src/agent/dashboard.js"
   },
   "dependencies": {

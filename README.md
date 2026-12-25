@@ -4,7 +4,7 @@ Local AI control layer for the separate
 [whatsapp-AI](https://github.com/AHASEE/whatsapp-AI) automation repository.
 The combined agent supports coding analysis, authorized workflow drafts,
 property inventory drafts, local task history, bounded tool calling and
-a localhost approval dashboard.
+a localhost approval dashboard, and optional interactive WhatsApp group creation.
 
 ## Setup (Windows PowerShell)
 
@@ -70,12 +70,61 @@ cannot grant external source disclosure or local draft write permission.
 - `Search my saved Precinct 15A drafts under 7000000 PKR.`
 - `Show recent task statuses.`
 
+## Phase 2: create a real WhatsApp group (opt-in)
+
+This action is disabled by default. Install Google Chrome and make sure
+the trusted local `whatsapp-AI` repository has its dependencies installed
+(`npm ci` there, or `npm install` if there is no lockfile). The assistant
+loads that repository's Playwright package; it does not launch its
+existing bulk member-addition scripts.
+
+Add this setting to the assistant's existing `.env` (keep your other settings):
+
+```dotenv
+AGENT_ENABLE_WHATSAPP_GROUPS=true
+```
+
+Restart the dashboard. Confirm `create_whatsapp_group` is listed under tools.
+Run a small test with explicitly consenting participants:
+
+```
+Create a WhatsApp group named "BTK Test Group" with members I manually select who have opted in.
+```
+
+1. Approve the exact group name to open WhatsApp Web in a dedicated local Chrome profile.
+2. Scan the QR code if prompted, using your own authorized account.
+3. The agent opens the New group wizard. Manually select only people who have
+   opted in to this specific group, then click Next. Do not click Create yourself.
+4. The agent fills the group name. Review the selected participants and name
+   in WhatsApp. Return to the dashboard and grant the separate final approval.
+5. The agent clicks Create once and checks that the group wizard closes and
+   the exact group header appears. It closes its browser afterward.
+   Verify the resulting group and membership in your own WhatsApp.
+
+If login or wizard preparation times out, or the interface has missing or
+ambiguous controls, the agent stops. If submission cannot be confirmed,
+the result is **unverified**; inspect WhatsApp manually before retrying.
+Cancellation before submission prevents the agent clicking Create.
+Cancellation after submission cannot undo the group. Do not change the
+wizard after final approval. No contact lists, browser contents, QR codes
+or participant details are returned to the external AI provider; only the
+requested group name is supplied as the tool argument. The terminal result
+is generated locally and ends the task with no model-driven retries.
+
+The dedicated Chrome profile is stored in ignored local
+`data/agent/whatsapp-browser/`. It contains sensitive login data: do not share
+it, copy it to Git or use multiple agent processes with the same profile.
+The actual WhatsApp Web UI may change; this deliberately uses narrow English
+accessible labels and fails closed if they are unavailable. The live path
+requires a local Windows/browser test; unit tests use mocked browser steps.
+
 ## Tool registry
 
 | Tool | Effect | Approval |
 | --- | --- | --- |
 | project_inventory | Recognized source file names | No |
 | whatsapp_readiness | Checks known script presence; not live connectivity | No |
+| create_whatsapp_group (opt-in) | Interactive group creation; user selects consenting participants | Twice |
 | read_source | Bounded allowlisted source excerpt sent to AI provider | Yes |
 | recent_task_history | Recent status, tool names and timestamps only | No |
 | save_group_invitation_draft | Local opt-in invitation draft; no send or group creation | Yes |
@@ -94,12 +143,13 @@ expire after two minutes and cannot be replayed.
 
 ## Data and safety
 
-- The new agent never launches WhatsApp, adds members, sends messages,
-  reads private group messages or contact lists, invokes arbitrary shell
+- By default the agent is limited to planning and local workflows. With
+  explicit opt-in it can open the interactive group wizard described above.
+  It never automatically selects or extracts contacts, reads private group
+  messages, bulk-adds members, sends messages, invokes arbitrary shell
   commands, edits source files or publishes listings.
-- The old automation code is not wired into live actions because browser
-  session behavior, participant consent and exact results have not been
-  independently verified. Group-management output is an invitation draft.
+- The old bulk automation code remains disconnected from live actions.
+  Participant selection and opt-in confirmation remain the user's responsibility.
 - Source files are fixed-allowlisted, read only with explicit per-file
   approval and bounded in size. Never approve disclosure of confidential
   source. Inline-secret detection is defense in depth, not comprehensive.
