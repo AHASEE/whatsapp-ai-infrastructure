@@ -189,3 +189,95 @@ test("real adapter reports dependency, profile, launch and navigation errors thr
     assert.doesNotMatch(r.answer, /private (dependency|profile|navigation)/);
   }
 });
+
+test("manual wizard navigation keeps the task running and still requires the second approval", async t => {
+  for (const allow of [true, false]) {
+    const progress = [];
+    const f = fixture(t, {openWizard:async()=>"manual"});
+    let n = 0;
+    const r = await f.run({
+      approve:async()=>++n===1||allow,
+      onProgress:msg=>progress.push(msg)
+    });
+    assert.equal(r.status, allow?"completed":"denied");
+    assert.equal(n, 2);
+    assert.ok(progress.some(msg=>msg.includes("Manual navigation needed")&&msg.includes("click Next")));
+    assert.equal(f.steps.filter(step=>step==="submit").length, allow?1:0);
+  }
+});
+
+test("browser adapter recovers from either navigation click failing without closing or repeating the click", async t => {
+  for (const failAt of ["newChat", "newGroup"]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-group-navigation-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const whatsappRoot = path.join(root, "wa");
+    const assistantRoot = path.join(root, "assistant");
+    const pkg = path.join(whatsappRoot, "node_modules", "playwright");
+    fs.mkdirSync(pkg, {recursive:true});
+    fs.mkdirSync(assistantRoot);
+    fs.writeFileSync(path.join(whatsappRoot, "package.json"), "{}");
+    fs.writeFileSync(path.join(whatsappRoot, "server.js"), "// fixture");
+    fs.writeFileSync(path.join(pkg, "index.js"), `
+      const state = { stage:"chat", clicks:[], closed:false, name:"" };
+      class Locator {
+        constructor(kind){this.kind=kind;}
+        or(){return this;}
+        filter(){return this;}
+        getByText(){return new Locator("header");}
+        async count(){
+          return Number((this.kind==="newChat"&&state.stage==="chat")||
+            (this.kind==="newGroup"&&state.stage==="menu")||
+            (["subject","create"].includes(this.kind)&&state.stage==="form")||
+            (this.kind==="header"&&state.stage==="created"));
+        }
+        async isVisible(){return (await this.count())===1;}
+        async isEnabled(){return true;}
+        async fill(name){state.name=name;}
+        async evaluate(){return state.name;}
+        async click(){
+          state.clicks.push(this.kind);
+          if(this.kind===${JSON.stringify(failAt)})throw new Error("mock navigation click failed");
+          if(this.kind==="newChat")state.stage="menu";
+          if(this.kind==="create")state.stage="created";
+        }
+      }
+      const page={
+        goto:async()=>{},url:()=>"https://web.whatsapp.com/",isClosed:()=>state.closed,
+        getByRole:(role,opts)=>new Locator(role==="textbox"?"subject":opts.name.test("New chat")?"newChat":"create"),
+        getByText:()=>new Locator("newGroup"),
+        locator:()=>new Locator("unused")
+      };
+      module.exports={state,chromium:{launchPersistentContext:async()=>({
+        pages:()=>[page],close:async()=>{state.closed=true;}
+      })}};
+    `);
+    const {state}=require(path.join(pkg,"index.js"));
+    const registry=createRegistry({assistantRoot,whatsappRoot,groupRunner:createGroupRunner({
+      whatsappRoot,profileDir:path.join(root,"profile")
+    })});
+    let approvals=0;
+    const result=await runAgent({
+      task:"Create test group",registry,
+      chat:async()=>JSON.stringify({type:"tool",name:TOOL,arguments:{groupName}}),
+      onProgress:message=>{
+        if(message.includes("Manual navigation needed")){
+          assert.equal(state.closed,false);
+          // Simulate user navigating to group subject after selecting participants.
+          state.stage="form";
+        }
+      },
+      approve:async()=>{
+        if(++approvals===2){
+          assert.equal(state.name, groupName);
+          assert.equal(state.clicks.includes("create"),false);
+        }
+        return true;
+      }
+    });
+    assert.equal(result.status,"completed",result.answer);
+    assert.equal(approvals,2);
+    assert.equal(state.clicks.filter(x=>x===failAt).length,1);
+    assert.equal(state.clicks.filter(x=>x==="create").length,1);
+    assert.equal(state.closed,true);
+  }
+});

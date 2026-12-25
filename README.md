@@ -93,8 +93,12 @@ Create a WhatsApp group named "BTK Test Group" with members I manually select wh
 
 1. Approve the exact group name to open WhatsApp Web in a dedicated local Chrome profile.
 2. Scan the QR code if prompted, using your own authorized account.
-3. The agent opens the New group wizard. Manually select only people who have
-   opted in to this specific group, then click Next. Do not click Create yourself.
+3. The agent attempts to open the New group wizard. If the automatic New chat
+   or New group click fails, the browser stays open and the dashboard displays
+   manual navigation instructions. Click New chat > New group yourself (or
+   New group if the menu is already open). Manually select only people who
+   have opted in to this specific group, then click Next. Do not click Create
+   yourself. The agent waits up to five minutes for the group subject field.
 4. The agent fills the group name. Review the selected participants and name
    in WhatsApp. Return to the dashboard and grant the separate final approval.
 5. The agent clicks Create once and checks that the group wizard closes and
@@ -109,7 +113,6 @@ reports a fixed diagnostic code, not a raw browser error:
 `CHROME_START` (Chrome installation or another running instance),
 `WHATSAPP_LOAD` (network/page loading),
 `LOGIN_OR_NEW_CHAT` (QR/login or New chat),
-`NEW_GROUP_CONTROL` (New group menu),
 `GROUP_FORM` (participant selection/Next or group subject), or
 `CREATE_CONTROL` (final button/subject confirmation). If submission cannot be confirmed,
 the result is **unverified**; inspect WhatsApp manually before retrying.

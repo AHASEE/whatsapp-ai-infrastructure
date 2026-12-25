@@ -23,7 +23,7 @@ const DIAGNOSTICS = Object.freeze({
   GROUP_ALREADY_ACTIVE: "A matching group or existing group wizard is already active. Check WhatsApp before attempting creation again.",
   NEW_CHAT_CONTROL: "The New chat control could not be opened safely. The WhatsApp Web layout may have changed.",
   NEW_GROUP_CONTROL: "The New group menu item could not be found or opened safely. The WhatsApp Web layout may have changed.",
-  GROUP_FORM: "The group subject field did not appear within five minutes. Manually select opted-in participants and click Next. If you already did that, the WhatsApp Web layout may have changed.",
+  GROUP_FORM: "The group subject field did not appear within five minutes. In the open WhatsApp window, open New chat > New group, select opted-in participants and click Next. If you already did that, the WhatsApp Web layout may have changed.",
   GROUP_NAME: "The group subject could not be filled or confirmed.",
   CREATE_CONTROL: "The final Create group control was missing, ambiguous, or disabled. No group was submitted. The WhatsApp Web layout may have changed.",
   FORM_CHANGED: "The group form changed after the final approval. Check the group name and controls.",
@@ -68,9 +68,13 @@ async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onP
     checkAbort(signal);
     stage = "WIZARD";
     onProgress("Waiting for WhatsApp login. Scan the QR code if shown and keep Chrome open.");
-    await ui.openWizard(groupName, signal, onProgress);
+    const navigation = await ui.openWizard(groupName, signal, onProgress);
     checkAbort(signal);
-    onProgress("In WhatsApp, manually select only people who opted in to this specific group, then click Next. Do not click Create yourself.");
+    if (navigation === "manual") {
+      onProgress("Manual navigation needed: in the open WhatsApp window, click New chat > New group (or New group in the current menu), select only opted-in participants, and click Next. The agent is waiting for the group subject field. Do not click Create yourself.");
+    } else {
+      onProgress("In WhatsApp, manually select only people who opted in to this specific group, then click Next. Do not click Create yourself.");
+    }
     stage = "PREPARE";
     await ui.prepareName(groupName, signal);
     checkAbort(signal);
@@ -183,16 +187,27 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
       await waitFor(() => oneVisible(newChat), signal, "LOGIN_OR_NEW_CHAT");
       if (await groupHeader(groupName).filter({ visible: true }).count() || await nameBox().count()) throw new GroupError("GROUP_ALREADY_ACTIVE");
       onProgress("WhatsApp login detected. Opening New chat and New group.");
-      try { await click(newChat, signal); } catch { throw new GroupError("NEW_CHAT_CONTROL"); }
-      const newGroup = page.getByText("New group", { exact: true }).filter({ visible: true });
-      await waitFor(() => oneVisible(newGroup), signal, "NEW_GROUP_CONTROL", 15000);
-      try { await click(newGroup, signal); } catch { throw new GroupError("NEW_GROUP_CONTROL"); }
+      // Navigation failures are recoverable with manual help. Never force
+      // clicks or retry an uncertain click. Keep the page open and wait for
+      // the user to reach the exact group creation form themselves.
+      try {
+        await click(newChat, signal);
+        const newGroup = page.getByText("New group", { exact: true }).filter({ visible: true });
+        await waitFor(() => oneVisible(newGroup), signal, "NEW_GROUP_CONTROL", 15000);
+        await click(newGroup, signal);
+        return "automatic";
+      } catch {
+        checkAbort(signal);
+        checkOrigin();
+        return "manual";
+      }
     },
     async prepareName(name, signal) {
       // Some WhatsApp versions enable/render Create only after the subject is
       // set. Wait for the subject independently, fill it, then verify Create.
       await waitFor(() => oneVisible(nameBox()), signal, "GROUP_FORM");
       checkAbort(signal);
+      if (await groupHeader(name).filter({ visible: true }).count()) throw new GroupError("GROUP_ALREADY_ACTIVE");
       try { await nameBox().fill(name, { timeout: 4000 }); }
       catch { throw new GroupError("GROUP_NAME"); }
       await waitFor(() => ready(name), signal, "CREATE_CONTROL", 15000);
