@@ -10,6 +10,7 @@ const TOOL = "create_whatsapp_group";
 const ORIGIN = "https://web.whatsapp.com";
 const UI_TIMEOUT = 300000;
 const VERIFY_TIMEOUT = 15000;
+const MANUAL_VERIFY_TIMEOUT = 120000;
 
 // Fixed, actionable diagnostics. Never echo raw Playwright errors: they can
 // contain profile paths, URLs, contact names or page contents.
@@ -61,7 +62,7 @@ function outcome(status, message) {
 // All user-visible results are generated locally; no DOM contents or contacts
 // are passed to the model. There is exactly one possible submission.
 async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onProgress = () => {} }) {
-  let clicked = false, stage = "OPEN";
+  let clicked = false, manualSubmission = false, stage = "OPEN";
   try {
     checkAbort(signal);
     onProgress("Opening WhatsApp Web. Scan the QR code with your authorized account if needed.");
@@ -77,31 +78,40 @@ async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onP
       onProgress("In WhatsApp, manually select only people who opted in to this specific group, then click Next. Do not click Create yourself.");
     }
     stage = "PREPARE";
-    await ui.prepareName(groupName, signal);
+    manualSubmission = (await ui.prepareName(groupName, signal, onProgress)) === "manual";
     checkAbort(signal);
-    onProgress("Review the selected participants and group name in WhatsApp, then return here for the final approval.");
+    onProgress(manualSubmission
+      ? "Group name confirmed. Automatic Create control not found. Review the group in WhatsApp and approve the manual submission here first. Do not create yet."
+      : "Review the selected participants and group name in WhatsApp, then return here for the final approval.");
     stage = "APPROVAL";
     const approved = await requestApproval({
       name: TOOL,
-      arguments: { groupName, action: "create_group", participants: "manually selected in WhatsApp" },
-      description: "Approve only if you reviewed the exact group name and every selected participant explicitly opted in to this specific group. This will click Create once in WhatsApp, using your logged-in account."
+      arguments: { groupName, action: manualSubmission ? "manual_create_group" : "create_group", participants: "manually selected in WhatsApp" },
+      description: "Approve only if you reviewed the exact group name and every selected participant explicitly opted in to this specific group. " +
+        (manualSubmission ? "You will click Create yourself after approval; the agent will only observe the result." : "This will click Create once in WhatsApp, using your logged-in account.")
     });
     checkAbort(signal);
     if (approved !== true) return outcome("denied", "Final approval was not granted. The agent did not click Create.");
     stage = "FORM_CHANGED";
-    await ui.checkReady(groupName, signal);
+    await ui.checkReady(groupName, signal, manualSubmission);
     checkAbort(signal);
-    onProgress("Submitting the approved group once, then checking WhatsApp's result.");
-    // Mark as potentially submitted before the click, because a click can
-    // reach WhatsApp even if Playwright later throws or the user cancels.
+    // After manual instructions or an automatic click, submission may have
+    // happened even if verification fails or cancellation arrives.
     clicked = true;
-    await ui.submit(signal);
-    checkAbort(signal);
-    if (await ui.verify(groupName, signal)) {
-      return outcome("completed", "WhatsApp displayed the group header for " + groupName +
-        " after Create. Check the group and its members in WhatsApp; membership was not independently verified.");
+    if (manualSubmission) {
+      onProgress("Final approval received. In WhatsApp, click the green Create button or checkmark once yourself. The agent will verify the group header for up to two minutes.");
+    } else {
+      onProgress("Submitting the approved group once, then checking WhatsApp's result.");
+      await ui.submit(signal, groupName);
     }
-    return outcome("unverified", "Create was submitted, but the new group could not be confirmed. Check WhatsApp manually before attempting anything again.");
+    checkAbort(signal);
+    if (await ui.verify(groupName, signal, manualSubmission)) {
+      return outcome("completed", "WhatsApp displayed the group header for " + groupName +
+        (manualSubmission ? " after manual creation." : " after Create.") +
+        " Check the group and its members in WhatsApp; membership was not independently verified.");
+    }
+    return outcome("unverified", (manualSubmission ? "Manual creation was not confirmed." : "Create was submitted, but the new group could not be confirmed.") +
+      " Check WhatsApp manually before attempting anything again.");
   } catch (error) {
     if (clicked) return outcome("unverified", "Create may have been submitted. Check WhatsApp manually; the agent will not retry.");
     if (signal?.aborted) return outcome("cancelled", "Task cancelled before the agent clicked Create.");
@@ -121,12 +131,12 @@ async function oneVisible(locator) {
 function createBrowserUI({ whatsappRoot, profileDir }) {
   let context, page, popupClickAttempted = false;
   // Union exact accessible labels with explicit title/placeholder variants.
-  // Never use generic checkmark icons, arbitrary editable fields or first().
+  // Never use global generic checkmark icons, arbitrary editable fields or first().
   const nameBox = () => page.getByRole("textbox", { name: /^(?:group name|group subject|subject|type group subject here)(?: \(optional\))?$/i })
     .or(page.locator('[contenteditable="true"][aria-label="Group subject" i], [contenteditable="true"][aria-placeholder="Type group subject here" i], [contenteditable="true"][data-placeholder="Group subject" i], input[placeholder="Group subject" i], input[placeholder="Group name" i]'))
     .filter({ visible: true });
-  const createButton = () => page.getByRole("button", { name: /^(?:create group|create)$/i })
-    .or(page.locator('button[title="Create group" i], [role="button"][title="Create group" i], button[aria-label="Create group" i], [role="button"][aria-label="Create group" i]'))
+  const createButton = () => page.getByRole("button", { name: /^(?:create new group|create group|create)$/i })
+    .or(page.locator('button[title="Create group" i], [role="button"][title="Create group" i], button[aria-label="Create group" i], [role="button"][aria-label="Create group" i], button[title="Create new group" i], [role="button"][title="Create new group" i]'))
     .filter({ visible: true });
   const groupHeader = name => page.locator("#main header").getByText(name, { exact: true });
   function checkOrigin() {
@@ -193,10 +203,29 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
     await waitFor(async () => !(await title.count()), signal, "WHATS_NEW_POPUP", 120000);
     return true;
   }
-  async function ready(name) {
-    const field = nameBox(), button = createButton();
-    if (!await oneVisible(field) || !await oneVisible(button) || !await button.isEnabled()) return false;
-    return (await field.evaluate(el => typeof el.value === "string" ? el.value : el.textContent, undefined, { timeout: 3000 })) === name;
+  async function nameMatches(name) {
+    const field = nameBox();
+    if (!await oneVisible(field)) return false;
+    const value = await field.evaluate(el => typeof el.value === "string" ? el.value : (el.innerText ?? el.textContent), undefined, { timeout: 3000 });
+    // Contenteditable fields can contain zero-width rendering markers.
+    return typeof value === "string" && value.replace(/[\u200b\u200e\u200f\u2060\ufeff]/g, "").trim() === name;
+  }
+  async function findCreateControl() {
+    const named = createButton();
+    if (await named.count()) return await oneVisible(named) && await named.isEnabled() ? named : null;
+    // A version of WhatsApp exposes a checkmark icon rather than a name.
+    // Only consider a real button containing a known icon within the same
+    // small panel as the exact subject field AND exact New group heading.
+    // Never target a global checkmark or an arbitrary clickable element.
+    const field = nameBox();
+    if (!await oneVisible(field)) return null;
+    const panel = field.locator('xpath=ancestor::*[self::div or self::section or self::form][.//*[normalize-space(.)="New group"] and .//*[@data-icon="checkmark-medium" or @data-icon="checkmark"]][1]').filter({ visible:true });
+    if (!await oneVisible(panel)) return null;
+    const box = await panel.boundingBox({ timeout:1000 }).catch(()=>null);
+    if (!box || box.width > 900 || box.height > 1200) return null;
+    if (!await oneVisible(panel.getByText("New group",{exact:true}).filter({visible:true}))) return null;
+    const iconButton = panel.locator('button:has([data-icon="checkmark-medium"]), [role="button"]:has([data-icon="checkmark-medium"]), button:has([data-icon="checkmark"]), [role="button"]:has([data-icon="checkmark"])').filter({visible:true});
+    return await oneVisible(iconButton) && await iconButton.isEnabled() ? iconButton : null;
   }
   return {
     async open(signal) {
@@ -258,7 +287,7 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
         return "manual";
       }
     },
-    async prepareName(name, signal) {
+    async prepareName(name, signal, onProgress) {
       // Some WhatsApp versions enable/render Create only after the subject is
       // set. Wait for the subject independently, fill it, then verify Create.
       await waitFor(() => oneVisible(nameBox()), signal, "GROUP_FORM");
@@ -266,18 +295,35 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
       if (await groupHeader(name).filter({ visible: true }).count()) throw new GroupError("GROUP_ALREADY_ACTIVE");
       try { await nameBox().fill(name, { timeout: 4000 }); }
       catch { throw new GroupError("GROUP_NAME"); }
-      await waitFor(() => ready(name), signal, "CREATE_CONTROL", 15000);
+      await waitFor(() => nameMatches(name), signal, "GROUP_NAME", 15000);
+      onProgress("Group name confirmed. Looking for the final Create control.");
+      try {
+        await waitFor(async () => !!(await findCreateControl()), signal, "CREATE_CONTROL", 15000);
+      } catch (error) {
+        checkAbort(signal);
+        checkOrigin();
+        if (!(error instanceof GroupError) || error.code !== "CREATE_CONTROL") throw error;
+        if (!await nameMatches(name)) throw new GroupError("GROUP_NAME");
+        return "manual";
+      }
+      return "automatic";
     },
-    async checkReady(name, signal) {
+    async checkReady(name, signal, manualSubmission) {
       checkAbort(signal);
       checkOrigin();
-      if (!await ready(name)) throw new GroupError("FORM_CHANGED");
+      if (!await nameMatches(name) || await groupHeader(name).filter({visible:true}).count()) throw new GroupError("FORM_CHANGED");
+      if (!manualSubmission && !await findCreateControl()) throw new GroupError("FORM_CHANGED");
     },
-    async submit(signal) {
-      await click(createButton(), signal);
+    async submit(signal, name) {
+      checkAbort(signal);
+      checkOrigin();
+      if (!await nameMatches(name)) throw new GroupError("FORM_CHANGED");
+      const control = await findCreateControl();
+      if (!control) throw new GroupError("CREATE_CONTROL");
+      await click(control, signal);
     },
-    async verify(name, signal) {
-      await waitFor(async () => !(await nameBox().count()) && await oneVisible(groupHeader(name).filter({ visible: true })), signal, "CREATE_CONTROL", VERIFY_TIMEOUT);
+    async verify(name, signal, manualSubmission) {
+      await waitFor(async () => !(await nameBox().count()) && await oneVisible(groupHeader(name).filter({ visible: true })), signal, "CREATE_CONTROL", manualSubmission ? MANUAL_VERIFY_TIMEOUT : VERIFY_TIMEOUT);
       return true;
     },
     async close() {

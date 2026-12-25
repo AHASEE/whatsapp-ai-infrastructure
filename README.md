@@ -105,20 +105,27 @@ Create a WhatsApp group named "BTK Test Group" with members I manually select wh
    yourself. The agent waits up to five minutes for the group subject field.
 4. The agent fills the group name. Review the selected participants and name
    in WhatsApp. Return to the dashboard and grant the separate final approval.
-5. The agent clicks Create once and checks that the group wizard closes and
-   the exact group header appears. It closes its browser afterward.
-   Verify the resulting group and membership in your own WhatsApp.
+5. Usually the agent clicks Create once. On an icon-only interface it
+   attempts a unique checkmark button scoped to the exact group subject
+   panel. If it cannot safely identify that button after confirming the
+   subject, the dashboard asks for a distinct manual-creation approval.
+   Only after granting that approval, click Create/the green checkmark once
+   yourself. The agent then waits up to two minutes to verify the group.
+   In both modes it checks that the group wizard closes and the exact group
+   header appears, then closes its browser. Verify the membership yourself.
 
 If login or wizard preparation times out (five minutes per stage), or the
-interface has missing or ambiguous controls, the agent stops. The dashboard
+group subject cannot be confirmed, the agent stops. If only the final Create
+control is missing or ambiguous, it switches to the explicit manual approval path. The dashboard
 reports a fixed diagnostic code, not a raw browser error:
 `PLAYWRIGHT_MISSING` (install dependencies in PROJECT_ROOT),
 `PROFILE_ERROR` (local profile permissions),
 `CHROME_START` (Chrome installation or another running instance),
 `WHATSAPP_LOAD` (network/page loading),
 `LOGIN_OR_NEW_CHAT` (QR/login or New chat),
-`GROUP_FORM` (participant selection/Next or group subject), or
-`CREATE_CONTROL` (final button/subject confirmation). If submission cannot be confirmed,
+`GROUP_FORM` (participant selection/Next or group subject),
+`GROUP_NAME` (subject fill or confirmation), or
+`FORM_CHANGED` (final form no longer matches). If submission cannot be confirmed,
 the result is **unverified**; inspect WhatsApp manually before retrying.
 Cancellation before submission prevents the agent clicking Create.
 Cancellation after submission cannot undo the group. Do not change the
@@ -131,7 +138,8 @@ The dedicated Chrome profile is stored in ignored local
 `data/agent/whatsapp-browser/`. It contains sensitive login data: do not share
 it, copy it to Git or use multiple agent processes with the same profile.
 The actual WhatsApp Web UI may change; this deliberately uses narrow English
-accessible labels and fails closed if they are unavailable. The live path
+accessible labels and a scoped icon fallback, with manual assistance when
+the final Create control cannot be identified safely. The live path
 requires a local Windows/browser test; unit tests use mocked browser steps.
 
 ## Tool registry

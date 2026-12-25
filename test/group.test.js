@@ -359,3 +359,75 @@ test("known release-notes popup is dismissed once; late, unlabelled, ambiguous a
     assert.equal(approvals,2);
   }
 });
+
+test("manual Create fallback uses a distinct approval, never clicks Create, and verifies the result", async t => {
+  for (const allow of [true,false]) {
+    const f=fixture(t,{prepareName:async()=>"manual",verify:async(_name,_signal,manual)=>manual===true});
+    const requests=[],progress=[];
+    const r=await f.run({
+      approve:async req=>{requests.push(req);return requests.length===1||allow;},
+      onProgress:msg=>progress.push(msg)
+    });
+    assert.equal(requests.length,2);
+    assert.equal(requests[1].arguments.action,"manual_create_group");
+    assert.equal(f.steps.includes("submit"),false);
+    assert.equal(f.steps.includes("verify"),allow);
+    assert.equal(r.status,allow?"completed":"denied");
+    assert.equal(progress.some(msg=>msg.startsWith("Final approval received.")),allow);
+    if(allow)assert.match(r.answer,/after manual creation/);
+  }
+});
+
+test("browser adapter accepts a scoped icon-only Create button and rechecks normalized subject", async t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),"agent-group-icon-"));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const whatsappRoot=path.join(root,"wa"),assistantRoot=path.join(root,"assistant");
+  const pkg=path.join(whatsappRoot,"node_modules","playwright");
+  fs.mkdirSync(pkg,{recursive:true});fs.mkdirSync(assistantRoot);
+  fs.writeFileSync(path.join(whatsappRoot,"package.json"),"{}");
+  fs.writeFileSync(path.join(whatsappRoot,"server.js"),"// fixture");
+  fs.writeFileSync(path.join(pkg,"index.js"),`
+    const state={stage:"chat",name:"",clicks:[],closed:false};
+    class Locator{
+      constructor(kind){this.kind=kind;}
+      or(){return this;}filter(){return this;}
+      locator(){return new Locator(this.kind==="subject"?"panel":"icon");}
+      getByText(){return new Locator(this.kind==="panel"?"heading":"header");}
+      async boundingBox(){return {width:465,height:600};}
+      async count(){return Number(
+        this.kind==="newChat"&&state.stage==="chat"||
+        this.kind==="newGroup"&&state.stage==="menu"||
+        ["subject","panel","heading","icon"].includes(this.kind)&&state.stage==="form"||
+        this.kind==="header"&&state.stage==="created");}
+      async isVisible(){return (await this.count())===1;}
+      async isEnabled(){return true;}
+      async fill(name){state.name=name;}
+      async evaluate(){return "\\u200b"+state.name+"\\u200b";}
+      async click(opts={}){
+        if(opts.trial)return;
+        state.clicks.push(this.kind);
+        if(this.kind==="newChat")state.stage="menu";
+        if(this.kind==="newGroup")state.stage="selection";
+        if(this.kind==="icon")state.stage="created";
+      }
+    }
+    const page={goto:async()=>{},url:()=>"https://web.whatsapp.com/",isClosed:()=>state.closed,
+      getByRole:(role,opts)=>new Locator(role==="textbox"?"subject":opts.name.test("New chat")?"newChat":"missingNamedButton"),
+      getByText:text=>new Locator(text instanceof RegExp?"popupTitle":"newGroup"),
+      locator:()=>new Locator("unused")};
+    module.exports={state,chromium:{launchPersistentContext:async()=>({pages:()=>[page],close:async()=>{state.closed=true;}})}};
+  `);
+  const {state}=require(path.join(pkg,"index.js"));
+  const registry=createRegistry({assistantRoot,whatsappRoot,groupRunner:createGroupRunner({whatsappRoot,profileDir:path.join(root,"profile")})});
+  const requests=[];
+  const result=await runAgent({
+    task:"Create test group",registry,
+    chat:async()=>JSON.stringify({type:"tool",name:TOOL,arguments:{groupName}}),
+    onProgress:message=>{if(message.includes("manually select"))state.stage="form";},
+    approve:async req=>{requests.push(req);if(requests.length===2){assert.equal(state.name,groupName);assert.equal(state.clicks.includes("icon"),false);}return true;}
+  });
+  assert.equal(result.status,"completed",result.answer);
+  assert.equal(requests[1].arguments.action,"create_group");
+  assert.deepEqual(state.clicks,["newChat","newGroup","icon"]);
+  assert.equal(state.closed,true);
+});
