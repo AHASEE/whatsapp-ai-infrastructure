@@ -431,3 +431,67 @@ test("browser adapter accepts a scoped icon-only Create button and rechecks norm
   assert.deepEqual(state.clicks,["newChat","newGroup","icon"]);
   assert.equal(state.closed,true);
 });
+
+test("user-supplied ic-check SVG is scoped to the group form and uses automatic approval", async t => {
+  for(const wrapper of ["button","unlabelled"]) {
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),"agent-group-svg-"));
+    t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+    const whatsappRoot=path.join(root,"wa"),assistantRoot=path.join(root,"assistant");
+    const pkg=path.join(whatsappRoot,"node_modules","playwright");
+    fs.mkdirSync(pkg,{recursive:true});fs.mkdirSync(assistantRoot);
+    fs.writeFileSync(path.join(whatsappRoot,"package.json"),"{}");
+    fs.writeFileSync(path.join(whatsappRoot,"server.js"),"// fixture");
+    fs.writeFileSync(path.join(pkg,"index.js"),`
+      const wrapper=${JSON.stringify(wrapper)};
+      const state={stage:"chat",name:"",clicks:[],closed:false,selectors:[]};
+      class Locator{
+        constructor(kind){this.kind=kind;}
+        or(){return this;}filter(){return this;}
+        locator(selector){
+          state.selectors.push(selector);
+          if(this.kind==="subject")return new Locator(selector.includes("ic-check")?"panel":"missing");
+          if(this.kind==="panel"&&selector.includes("ic-check"))return new Locator(selector.includes("self::button")?"svgButton":"svg");
+          return new Locator("missing");
+        }
+        getByText(text){return new Locator(this.kind==="panel"?(text==="Group permissions"?"permissions":"heading"):"header");}
+        async boundingBox(){return this.kind==="svg"?{width:24,height:24}:{width:465,height:600};}
+        async count(){return Number(
+          this.kind==="newChat"&&state.stage==="chat"||
+          this.kind==="newGroup"&&state.stage==="menu"||
+          ["subject","panel","heading","permissions","svg"].includes(this.kind)&&state.stage==="form"||
+          this.kind==="svgButton"&&wrapper==="button"&&state.stage==="form"||
+          this.kind==="header"&&state.stage==="created");}
+        async isVisible(){return (await this.count())===1;}
+        async isEnabled(){return true;}
+        async fill(name){state.name=name;}
+        async evaluate(){return state.name;}
+        async click(opts={}){
+          if(opts.trial)return;
+          state.clicks.push(this.kind);
+          if(this.kind==="newChat")state.stage="menu";
+          if(this.kind==="newGroup")state.stage="selection";
+          if(["svg","svgButton"].includes(this.kind))state.stage="created";
+        }
+      }
+      const page={goto:async()=>{},url:()=>"https://web.whatsapp.com/",isClosed:()=>state.closed,
+        getByRole:(role,opts)=>new Locator(role==="textbox"?"subject":opts.name.test("New chat")?"newChat":"missing"),
+        getByText:text=>new Locator(text instanceof RegExp?"popupTitle":"newGroup"),
+        locator:()=>new Locator("unused")};
+      module.exports={state,chromium:{launchPersistentContext:async()=>({pages:()=>[page],close:async()=>{state.closed=true;}})}};
+    `);
+    const {state}=require(path.join(pkg,"index.js"));
+    const registry=createRegistry({assistantRoot,whatsappRoot,groupRunner:createGroupRunner({whatsappRoot,profileDir:path.join(root,"profile")})});
+    const requests=[];
+    const result=await runAgent({
+      task:"Create test group",registry,
+      chat:async()=>JSON.stringify({type:"tool",name:TOOL,arguments:{groupName}}),
+      onProgress:message=>{if(message.includes("manually select"))state.stage="form";},
+      approve:async req=>{requests.push(req);if(requests.length===2){assert.equal(state.name,groupName);assert.ok(!state.clicks.some(x=>x.startsWith("svg")));}return true;}
+    });
+    assert.equal(result.status,"completed",result.answer);
+    assert.equal(requests[1].arguments.action,"create_group");
+    assert.deepEqual(state.clicks,["newChat","newGroup",wrapper==="button"?"svgButton":"svg"]);
+    assert.ok(state.selectors.some(s=>s.includes('normalize-space(.)="ic-check"')));
+    assert.equal(state.closed,true);
+  }
+});

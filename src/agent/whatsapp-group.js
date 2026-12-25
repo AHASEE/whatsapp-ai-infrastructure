@@ -219,13 +219,29 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
     // Never target a global checkmark or an arbitrary clickable element.
     const field = nameBox();
     if (!await oneVisible(field)) return null;
-    const panel = field.locator('xpath=ancestor::*[self::div or self::section or self::form][.//*[normalize-space(.)="New group"] and .//*[@data-icon="checkmark-medium" or @data-icon="checkmark"]][1]').filter({ visible:true });
+    // The user's live DOM uses <span aria-hidden="true"><svg><title>ic-check
+    // </title>...</svg></span> rather than a data-icon attribute. Keep that
+    // exact SVG signature within the same verified group creation panel.
+    const panel = field.locator('xpath=ancestor::*[self::div or self::section or self::form][.//*[normalize-space(.)="New group"] and (.//*[@data-icon="checkmark-medium" or @data-icon="checkmark"] or .//span[@aria-hidden="true"]/*[local-name()="svg"][./*[local-name()="title" and normalize-space(.)="ic-check"]])][1]').filter({ visible:true });
     if (!await oneVisible(panel)) return null;
     const box = await panel.boundingBox({ timeout:1000 }).catch(()=>null);
     if (!box || box.width > 900 || box.height > 1200) return null;
     if (!await oneVisible(panel.getByText("New group",{exact:true}).filter({visible:true}))) return null;
     const iconButton = panel.locator('button:has([data-icon="checkmark-medium"]), [role="button"]:has([data-icon="checkmark-medium"]), button:has([data-icon="checkmark"]), [role="button"]:has([data-icon="checkmark"])').filter({visible:true});
-    return await oneVisible(iconButton) && await iconButton.isEnabled() ? iconButton : null;
+    if (await iconButton.count()) return await oneVisible(iconButton) && await iconButton.isEnabled() ? iconButton : null;
+
+    // SVG-only variant from the supplied DOM. Require the uniquely visible
+    // icon and the group-permissions label shown in the actual wizard.
+    if (!await oneVisible(panel.getByText("Group permissions",{exact:true}).filter({visible:true}))) return null;
+    const svgIcon = panel.locator('xpath=.//span[@aria-hidden="true"]/*[local-name()="svg"][./*[local-name()="title" and normalize-space(.)="ic-check"]]').filter({visible:true});
+    if (!await oneVisible(svgIcon)) return null;
+    const svgButton = panel.locator('xpath=.//*[self::button or @role="button"][.//span[@aria-hidden="true"]/*[local-name()="svg"][./*[local-name()="title" and normalize-space(.)="ic-check"]]]').filter({visible:true});
+    if (await svgButton.count()) return await oneVisible(svgButton) && await svgButton.isEnabled() ? svgButton : null;
+    // If WhatsApp uses an unlabelled div instead of a button, a normal
+    // click on the exact visible SVG bubbles to its nearest click handler.
+    // The icon's small size and exact container are checked; no forced click.
+    const iconBox = await svgIcon.boundingBox({timeout:1000}).catch(()=>null);
+    return iconBox && iconBox.width > 0 && iconBox.width <= 48 && iconBox.height > 0 && iconBox.height <= 48 && await svgIcon.isEnabled() ? svgIcon : null;
   }
   return {
     async open(signal) {

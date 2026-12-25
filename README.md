@@ -107,7 +107,8 @@ Create a WhatsApp group named "BTK Test Group" with members I manually select wh
    in WhatsApp. Return to the dashboard and grant the separate final approval.
 5. Usually the agent clicks Create once. On an icon-only interface it
    attempts a unique checkmark button scoped to the exact group subject
-   panel. If it cannot safely identify that button after confirming the
+   panel, including the `ic-check` SVG title observed on the user's live
+   WhatsApp Web interface. If it cannot safely identify that button after confirming the
    subject, the dashboard asks for a distinct manual-creation approval.
    Only after granting that approval, click Create/the green checkmark once
    yourself. The agent then waits up to two minutes to verify the group.
