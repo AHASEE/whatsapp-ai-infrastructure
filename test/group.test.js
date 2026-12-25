@@ -147,3 +147,45 @@ test("cancellation after possible submission returns uncertain, not cancelled", 
   assert.equal(f.steps.filter(s => s === "submit").length, 1);
   assert.equal(f.steps.includes("verify"), false);
 });
+
+test("browser-stage failures provide a safe diagnostic without exposing raw private strings", async t => {
+  const stages = { open: "OPEN", openWizard: "WIZARD", prepareName: "PREPARE", checkReady: "FORM_CHANGED" };
+  for (const [method, code] of Object.entries(stages)) {
+    const f = fixture(t, { [method]: async () => { throw new Error("private-browser-content"); } });
+    const r = await f.run({ approve: async () => true });
+    assert.equal(r.status, "tool_error");
+    assert.ok(r.answer.includes("[" + code + "]"));
+    assert.doesNotMatch(r.answer, /private-browser-content/);
+    assert.equal(f.steps.includes("submit"), false);
+    assert.equal(f.steps.at(-1), "close");
+  }
+});
+
+test("real adapter reports dependency, profile, launch and navigation errors through fixed codes", async t => {
+  const scenarios = [
+    ["PLAYWRIGHT_MISSING", "throw new Error('private dependency info')"],
+    ["PROFILE_ERROR", "module.exports={chromium:{launchPersistentContext:async()=>{throw new Error('should not launch')}}}"],
+    ["CHROME_START", "module.exports={chromium:{launchPersistentContext:async()=>{throw new Error('private profile path')}}}"],
+    ["WHATSAPP_LOAD", "module.exports={chromium:{launchPersistentContext:async()=>({pages:()=>[{goto:async()=>{throw new Error('private navigation info')}}],close:async()=>{}})}}"]
+  ];
+  for (const [code, source] of scenarios) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-group-startup-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const whatsappRoot = path.join(root, "wa");
+    const assistantRoot = path.join(root, "assistant");
+    const profileDir = path.join(root, "profile");
+    const pkg = path.join(whatsappRoot, "node_modules", "playwright");
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.mkdirSync(assistantRoot);
+    fs.writeFileSync(path.join(whatsappRoot, "package.json"), "{}");
+    fs.writeFileSync(path.join(whatsappRoot, "server.js"), "// fixture");
+    fs.writeFileSync(path.join(pkg, "index.js"), source);
+    if (code === "PROFILE_ERROR") fs.writeFileSync(profileDir, "not a directory");
+    const registry = createRegistry({ assistantRoot, whatsappRoot, groupRunner: createGroupRunner({ whatsappRoot, profileDir }) });
+    const r = await runAgent({task:"Create test group", registry, approve:async()=>true,
+      chat:async()=>JSON.stringify({type:"tool",name:TOOL,arguments:{groupName}})});
+    assert.equal(r.status, "tool_error");
+    assert.ok(r.answer.includes("[" + code + "]"), r.answer);
+    assert.doesNotMatch(r.answer, /private (dependency|profile|navigation)/);
+  }
+});

@@ -101,8 +101,17 @@ Create a WhatsApp group named "BTK Test Group" with members I manually select wh
    the exact group header appears. It closes its browser afterward.
    Verify the resulting group and membership in your own WhatsApp.
 
-If login or wizard preparation times out, or the interface has missing or
-ambiguous controls, the agent stops. If submission cannot be confirmed,
+If login or wizard preparation times out (five minutes per stage), or the
+interface has missing or ambiguous controls, the agent stops. The dashboard
+reports a fixed diagnostic code, not a raw browser error:
+`PLAYWRIGHT_MISSING` (install dependencies in PROJECT_ROOT),
+`PROFILE_ERROR` (local profile permissions),
+`CHROME_START` (Chrome installation or another running instance),
+`WHATSAPP_LOAD` (network/page loading),
+`LOGIN_OR_NEW_CHAT` (QR/login or New chat),
+`NEW_GROUP_CONTROL` (New group menu),
+`GROUP_FORM` (participant selection/Next or group subject), or
+`CREATE_CONTROL` (final button/subject confirmation). If submission cannot be confirmed,
 the result is **unverified**; inspect WhatsApp manually before retrying.
 Cancellation before submission prevents the agent clicking Create.
 Cancellation after submission cannot undo the group. Do not change the

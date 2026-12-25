@@ -8,8 +8,34 @@ const { exactKeys } = require("./engine");
 
 const TOOL = "create_whatsapp_group";
 const ORIGIN = "https://web.whatsapp.com";
-const UI_TIMEOUT = 180000;
+const UI_TIMEOUT = 300000;
 const VERIFY_TIMEOUT = 15000;
+
+// Fixed, actionable diagnostics. Never echo raw Playwright errors: they can
+// contain profile paths, URLs, contact names or page contents.
+const DIAGNOSTICS = Object.freeze({
+  PLAYWRIGHT_MISSING: "Playwright could not be loaded from PROJECT_ROOT. Install the automation repository dependencies (npm ci, or npm install if there is no lockfile).",
+  PROFILE_ERROR: "The dedicated WhatsApp browser profile could not be opened. Check local permissions and close other agent processes.",
+  CHROME_START: "Google Chrome could not be started. Check that Chrome is installed and another agent is not using its browser profile.",
+  WHATSAPP_LOAD: "Chrome started but WhatsApp Web could not be loaded. Check that https://web.whatsapp.com opens in your regular Chrome browser.",
+  PAGE_CHANGED: "The browser was closed or left WhatsApp Web. Restart the task after checking your browser.",
+  LOGIN_OR_NEW_CHAT: "WhatsApp login or the New chat control was not detected within five minutes. Scan the QR code and keep WhatsApp Web open in English.",
+  GROUP_ALREADY_ACTIVE: "A matching group or existing group wizard is already active. Check WhatsApp before attempting creation again.",
+  NEW_CHAT_CONTROL: "The New chat control could not be opened safely. The WhatsApp Web layout may have changed.",
+  NEW_GROUP_CONTROL: "The New group menu item could not be found or opened safely. The WhatsApp Web layout may have changed.",
+  GROUP_FORM: "The group subject field did not appear within five minutes. Manually select opted-in participants and click Next. If you already did that, the WhatsApp Web layout may have changed.",
+  GROUP_NAME: "The group subject could not be filled or confirmed.",
+  CREATE_CONTROL: "The final Create group control was missing, ambiguous, or disabled. No group was submitted. The WhatsApp Web layout may have changed.",
+  FORM_CHANGED: "The group form changed after the final approval. Check the group name and controls.",
+  OPEN: "The browser could not be opened.",
+  WIZARD: "The New group wizard could not be opened.",
+  PREPARE: "The group form could not be prepared.",
+  APPROVAL: "The final approval could not be processed."
+});
+
+class GroupError extends Error {
+  constructor(code) { super(code); this.code = code; }
+}
 
 function groupArgs(args) {
   if (!exactKeys(args, ["groupName"]) || typeof args.groupName !== "string") {
@@ -34,19 +60,22 @@ function outcome(status, message) {
 // All user-visible results are generated locally; no DOM contents or contacts
 // are passed to the model. There is exactly one possible submission.
 async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onProgress = () => {} }) {
-  let clicked = false;
+  let clicked = false, stage = "OPEN";
   try {
     checkAbort(signal);
     onProgress("Opening WhatsApp Web. Scan the QR code with your authorized account if needed.");
     await ui.open(signal);
     checkAbort(signal);
-    onProgress("Opening the new group wizard.");
-    await ui.openWizard(groupName, signal);
+    stage = "WIZARD";
+    onProgress("Waiting for WhatsApp login. Scan the QR code if shown and keep Chrome open.");
+    await ui.openWizard(groupName, signal, onProgress);
     checkAbort(signal);
     onProgress("In WhatsApp, manually select only people who opted in to this specific group, then click Next. Do not click Create yourself.");
+    stage = "PREPARE";
     await ui.prepareName(groupName, signal);
     checkAbort(signal);
     onProgress("Review the selected participants and group name in WhatsApp, then return here for the final approval.");
+    stage = "APPROVAL";
     const approved = await requestApproval({
       name: TOOL,
       arguments: { groupName, action: "create_group", participants: "manually selected in WhatsApp" },
@@ -54,6 +83,7 @@ async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onP
     });
     checkAbort(signal);
     if (approved !== true) return outcome("denied", "Final approval was not granted. The agent did not click Create.");
+    stage = "FORM_CHANGED";
     await ui.checkReady(groupName, signal);
     checkAbort(signal);
     onProgress("Submitting the approved group once, then checking WhatsApp's result.");
@@ -67,10 +97,11 @@ async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onP
         " after Create. Check the group and its members in WhatsApp; membership was not independently verified.");
     }
     return outcome("unverified", "Create was submitted, but the new group could not be confirmed. Check WhatsApp manually before attempting anything again.");
-  } catch {
+  } catch (error) {
     if (clicked) return outcome("unverified", "Create may have been submitted. Check WhatsApp manually; the agent will not retry.");
     if (signal?.aborted) return outcome("cancelled", "Task cancelled before the agent clicked Create.");
-    return outcome("tool_error", "The group wizard could not be prepared (login, browser, timeout or unexpected WhatsApp UI). The agent did not click Create.");
+    const code = error instanceof GroupError && Object.hasOwn(DIAGNOSTICS, error.code) ? error.code : stage;
+    return outcome("tool_error", "WhatsApp [" + code + "]: " + DIAGNOSTICS[code] + " The agent did not click Create.");
   } finally {
     try { await ui.close(); } catch { /* No raw browser errors or private data in results. */ }
   }
@@ -84,13 +115,19 @@ async function oneVisible(locator) {
 
 function createBrowserUI({ whatsappRoot, profileDir }) {
   let context, page;
-  const nameBox = () => page.getByRole("textbox", { name: /^(?:group name|group subject|subject)(?: \(optional\))?$/i });
-  const createButton = () => page.getByRole("button", { name: /^(?:create group|create)$/i });
+  // Union exact accessible labels with explicit title/placeholder variants.
+  // Never use generic checkmark icons, arbitrary editable fields or first().
+  const nameBox = () => page.getByRole("textbox", { name: /^(?:group name|group subject|subject|type group subject here)(?: \(optional\))?$/i })
+    .or(page.locator('[contenteditable="true"][aria-label="Group subject" i], [contenteditable="true"][aria-placeholder="Type group subject here" i], [contenteditable="true"][data-placeholder="Group subject" i], input[placeholder="Group subject" i], input[placeholder="Group name" i]'))
+    .filter({ visible: true });
+  const createButton = () => page.getByRole("button", { name: /^(?:create group|create)$/i })
+    .or(page.locator('button[title="Create group" i], [role="button"][title="Create group" i], button[aria-label="Create group" i], [role="button"][aria-label="Create group" i]'))
+    .filter({ visible: true });
   const groupHeader = name => page.locator("#main header").getByText(name, { exact: true });
   function checkOrigin() {
-    if (!page || new URL(page.url()).origin !== ORIGIN) throw new Error("Unexpected page.");
+    if (!page || page.isClosed() || new URL(page.url()).origin !== ORIGIN) throw new GroupError("PAGE_CHANGED");
   }
-  async function waitFor(check, signal, timeout = UI_TIMEOUT) {
+  async function waitFor(check, signal, code, timeout = UI_TIMEOUT) {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
       checkAbort(signal);
@@ -98,7 +135,7 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
       if (await check()) return;
       await delay(250, undefined, { signal });
     }
-    throw new Error("UI timed out.");
+    throw new GroupError(code);
   }
   async function click(locator, signal) {
     checkAbort(signal);
@@ -116,43 +153,60 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
     async open(signal) {
       checkAbort(signal);
       // Use only the separately installed, trusted local automation dependency.
-      const requireLocal = createRequire(path.join(path.resolve(whatsappRoot), "package.json"));
-      const { chromium } = requireLocal("playwright");
-      fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-      if (fs.realpathSync(profileDir) !== path.resolve(profileDir)) throw new Error("Invalid profile directory.");
-      context = await chromium.launchPersistentContext(profileDir, {
-        channel: "chrome", headless: false, viewport: null, timeout: 30000
-      });
+      let chromium;
+      try {
+        const requireLocal = createRequire(path.join(path.resolve(whatsappRoot), "package.json"));
+        ({ chromium } = requireLocal("playwright"));
+        if (!chromium || typeof chromium.launchPersistentContext !== "function") throw new Error("Missing chromium");
+      } catch { throw new GroupError("PLAYWRIGHT_MISSING"); }
+      try {
+        fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+        // Windows path comparisons must account for case-insensitive paths.
+        if (path.relative(path.resolve(profileDir), fs.realpathSync(profileDir)) !== "") throw new Error("Invalid profile");
+      } catch { throw new GroupError("PROFILE_ERROR"); }
+      try {
+        context = await chromium.launchPersistentContext(profileDir, {
+          channel: "chrome", headless: false, viewport: null, timeout: 30000
+        });
+      } catch { throw new GroupError("CHROME_START"); }
       checkAbort(signal);
-      page = context.pages()[0] || await context.newPage();
-      await page.goto(ORIGIN + "/", { waitUntil: "domcontentloaded", timeout: 30000 });
+      try {
+        page = context.pages()[0] || await context.newPage();
+        await page.goto(ORIGIN + "/", { waitUntil: "domcontentloaded", timeout: 30000 });
+      } catch { throw new GroupError("WHATSAPP_LOAD"); }
       checkAbort(signal);
     },
-    async openWizard(groupName, signal) {
-      const newChat = page.getByRole("button", { name: /^new chat$/i });
-      await waitFor(() => oneVisible(newChat), signal);
-      if (await oneVisible(groupHeader(groupName)) || await oneVisible(nameBox())) throw new Error("Existing group or wizard is already active.");
-      await click(newChat, signal);
-      const newGroup = page.getByText("New group", { exact: true });
-      await waitFor(() => oneVisible(newGroup), signal, 15000);
-      await click(newGroup, signal);
+    async openWizard(groupName, signal, onProgress) {
+      const newChat = page.getByRole("button", { name: /^new chat$/i })
+        .or(page.locator('button[title="New chat" i], [role="button"][title="New chat" i], button[aria-label="New chat" i], [role="button"][aria-label="New chat" i]'))
+        .filter({ visible: true });
+      await waitFor(() => oneVisible(newChat), signal, "LOGIN_OR_NEW_CHAT");
+      if (await groupHeader(groupName).filter({ visible: true }).count() || await nameBox().count()) throw new GroupError("GROUP_ALREADY_ACTIVE");
+      onProgress("WhatsApp login detected. Opening New chat and New group.");
+      try { await click(newChat, signal); } catch { throw new GroupError("NEW_CHAT_CONTROL"); }
+      const newGroup = page.getByText("New group", { exact: true }).filter({ visible: true });
+      await waitFor(() => oneVisible(newGroup), signal, "NEW_GROUP_CONTROL", 15000);
+      try { await click(newGroup, signal); } catch { throw new GroupError("NEW_GROUP_CONTROL"); }
     },
     async prepareName(name, signal) {
-      await waitFor(async () => await oneVisible(nameBox()) && await oneVisible(createButton()), signal);
+      // Some WhatsApp versions enable/render Create only after the subject is
+      // set. Wait for the subject independently, fill it, then verify Create.
+      await waitFor(() => oneVisible(nameBox()), signal, "GROUP_FORM");
       checkAbort(signal);
-      await nameBox().fill(name, { timeout: 4000 });
-      if (!await ready(name)) throw new Error("Group form not ready.");
+      try { await nameBox().fill(name, { timeout: 4000 }); }
+      catch { throw new GroupError("GROUP_NAME"); }
+      await waitFor(() => ready(name), signal, "CREATE_CONTROL", 15000);
     },
     async checkReady(name, signal) {
       checkAbort(signal);
       checkOrigin();
-      if (!await ready(name)) throw new Error("Group form changed.");
+      if (!await ready(name)) throw new GroupError("FORM_CHANGED");
     },
     async submit(signal) {
       await click(createButton(), signal);
     },
     async verify(name, signal) {
-      await waitFor(async () => !(await nameBox().count()) && await oneVisible(groupHeader(name)), signal, VERIFY_TIMEOUT);
+      await waitFor(async () => !(await nameBox().count()) && await oneVisible(groupHeader(name).filter({ visible: true })), signal, "CREATE_CONTROL", VERIFY_TIMEOUT);
       return true;
     },
     async close() {
