@@ -231,8 +231,13 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
     const accepted = (code, locator) => { controlCode = code; return locator; };
     const rejected = code => { controlCode = code; return null; };
     const named = createButton();
-    if (await named.count()) return await oneVisible(named) && await named.isEnabled()
-      ? accepted("NAMED_CREATE", named) : rejected("NAMED_CREATE_AMBIGUOUS_OR_DISABLED");
+    // An ambiguous or disabled broad label is NOT permission to click it,
+    // but it must not prevent the more precise, form-scoped SVG lookup.
+    // This was the cause of the user's NAMED_CREATE_AMBIGUOUS_OR_DISABLED
+    // result on the live UI.
+    if (await oneVisible(named) && await named.isEnabled()) {
+      return accepted("NAMED_CREATE", named);
+    }
 
     const field = nameBox();
     if (!await oneVisible(field)) return rejected("SUBJECT_MISSING_OR_AMBIGUOUS");
@@ -249,8 +254,11 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
       await oneVisible(panel.getByText("New group",{exact:true}).filter({visible:true}));
     if (headingPanel) {
       const iconButton = panel.locator('button:has([data-icon="checkmark-medium"]), [role="button"]:has([data-icon="checkmark-medium"]), button:has([data-icon="checkmark"]), [role="button"]:has([data-icon="checkmark"])').filter({visible:true});
-      if (await iconButton.count()) return await oneVisible(iconButton) && await iconButton.isEnabled()
-        ? accepted("LEGACY_CHECKMARK_BUTTON",iconButton) : rejected("LEGACY_CHECKMARK_AMBIGUOUS_OR_DISABLED");
+      if (await oneVisible(iconButton) && await iconButton.isEnabled()) {
+        return accepted("LEGACY_CHECKMARK_BUTTON",iconButton);
+      }
+      // Do not abort exact SVG detection because the older icon selector
+      // matches zero, multiple or disabled elements.
     }
 
     // On the observed UI the header can be a sibling of the form body.
@@ -266,8 +274,19 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
     const svgIcon = panel.locator('xpath=' + svgPath).filter({visible:true});
     if (!await oneVisible(svgIcon)) return rejected("SVG_ICON_MISSING_OR_AMBIGUOUS");
     const svgButton = panel.locator('xpath=.//*[self::button or @role="button"][' + svgPath + ']').filter({visible:true});
-    if (await svgButton.count()) return await oneVisible(svgButton) && await svgButton.isEnabled()
-      ? accepted("SVG_BUTTON",svgButton) : rejected("SVG_BUTTON_AMBIGUOUS_OR_DISABLED");
+    const wrapperCount = await svgButton.count();
+    if (wrapperCount === 1) {
+      return await oneVisible(svgButton) && await svgButton.isEnabled()
+        ? accepted("SVG_BUTTON",svgButton) : rejected("SVG_BUTTON_DISABLED");
+    }
+    if (wrapperCount > 1) {
+      // Nested role=button wrappers may refer to the same exact SVG.
+      // Use only its closest real button/role=button, intersected with
+      // the already scoped candidate set; never select by list order.
+      const closest = svgIcon.locator('xpath=ancestor::*[self::button or @role="button"][1]').and(svgButton);
+      return await oneVisible(closest) && await closest.isEnabled()
+        ? accepted("SVG_NEAREST_BUTTON",closest) : rejected("SVG_BUTTON_AMBIGUOUS_OR_DISABLED");
+    }
     const iconBox = await svgIcon.boundingBox({timeout:1000}).catch(()=>null);
     return iconBox && iconBox.width > 0 && iconBox.width <= 48 && iconBox.height > 0 && iconBox.height <= 48 && await svgIcon.isEnabled()
       ? accepted("SVG_ICON",svgIcon) : rejected("SVG_ICON_NOT_ACTIONABLE");

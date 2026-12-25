@@ -108,7 +108,9 @@ Create a WhatsApp group named "BTK Test Group" with members I manually select wh
 5. Usually the agent clicks Create once. On an icon-only interface it
    attempts a unique checkmark button scoped to the exact group subject
    panel, including the `ic-check` SVG title observed on the user's live
-   WhatsApp Web interface. If it cannot safely identify that button after confirming the
+   WhatsApp Web interface. Ambiguous named Create controls no longer prevent
+   checking the exact scoped SVG; nested wrappers are narrowed to the closest
+   enabled button for that SVG. If it cannot safely identify that button after confirming the
    subject, the dashboard asks for a distinct manual-creation approval.
    Only after granting that approval, click Create/the green checkmark once
    yourself. The agent then waits up to two minutes to verify the group.

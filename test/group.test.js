@@ -433,7 +433,7 @@ test("browser adapter accepts a scoped icon-only Create button and rechecks norm
 });
 
 test("user-supplied ic-check SVG is scoped to the group form and uses automatic approval", async t => {
-  for(const wrapper of ["button","unlabelled","sibling_header"]) {
+  for(const wrapper of ["button","unlabelled","sibling_header","named_ambiguous","named_disabled","nested_svg_button","disabled_scoped"]) {
     const root=fs.mkdtempSync(path.join(os.tmpdir(),"agent-group-svg-"));
     t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
     const whatsappRoot=path.join(root,"wa"),assistantRoot=path.join(root,"assistant");
@@ -446,23 +446,31 @@ test("user-supplied ic-check SVG is scoped to the group form and uses automatic 
       const state={stage:"chat",name:"",clicks:[],closed:false,selectors:[]};
       class Locator{
         constructor(kind){this.kind=kind;}
-        or(){return this;}filter(){return this;}
+        or(){return this;}filter(){return this;}and(){return this;}
         locator(selector){
           state.selectors.push(selector);
           if(this.kind==="subject")return new Locator(selector.includes("ic-check")&&!(wrapper==="sibling_header"&&selector.includes('"New group"'))?"panel":"missing");
           if(this.kind==="panel"&&selector.includes("ic-check"))return new Locator(selector.includes("self::button")?"svgButton":"svg");
+          if(this.kind==="svg"&&selector.includes("ancestor"))return new Locator("nearestButton");
           return new Locator("missing");
         }
         getByText(text){return new Locator(this.kind==="panel"?(text==="Group permissions"?"permissions":"heading"):"header");}
         async boundingBox(){return this.kind==="svg"?{width:24,height:24}:{width:465,height:600};}
-        async count(){return Number(
+        async count(){
+          if(state.stage==="form"&&this.kind==="namedCreate"){
+            return wrapper==="named_ambiguous"||wrapper==="nested_svg_button"?2:["named_disabled","disabled_scoped"].includes(wrapper)?1:0;
+          }
+          if(state.stage==="form"&&this.kind==="svgButton"){
+            return wrapper==="nested_svg_button"?2:["button","named_ambiguous","named_disabled","disabled_scoped"].includes(wrapper)?1:0;
+          }
+          return Number(
           this.kind==="newChat"&&state.stage==="chat"||
           this.kind==="newGroup"&&(state.stage==="menu"||(wrapper==="sibling_header"&&state.stage==="form"))||
           ["subject","panel","heading","permissions","svg"].includes(this.kind)&&state.stage==="form"||
-          this.kind==="svgButton"&&wrapper==="button"&&state.stage==="form"||
+          this.kind==="nearestButton"&&wrapper==="nested_svg_button"&&state.stage==="form"||
           this.kind==="header"&&state.stage==="created");}
         async isVisible(){return (await this.count())===1;}
-        async isEnabled(){return true;}
+        async isEnabled(){return !(this.kind==="namedCreate"&&["named_disabled","disabled_scoped"].includes(wrapper)||this.kind==="svgButton"&&wrapper==="disabled_scoped");}
         async fill(name){state.name=name;}
         async evaluate(){return state.name;}
         async click(opts={}){
@@ -470,11 +478,11 @@ test("user-supplied ic-check SVG is scoped to the group form and uses automatic 
           state.clicks.push(this.kind);
           if(this.kind==="newChat")state.stage="menu";
           if(this.kind==="newGroup")state.stage="selection";
-          if(["svg","svgButton"].includes(this.kind))state.stage="created";
+          if(["svg","svgButton","nearestButton"].includes(this.kind))state.stage="created";
         }
       }
       const page={goto:async()=>{},url:()=>"https://web.whatsapp.com/",isClosed:()=>state.closed,
-        getByRole:(role,opts)=>new Locator(role==="textbox"?"subject":opts.name.test("New chat")?"newChat":"missing"),
+        getByRole:(role,opts)=>new Locator(role==="textbox"?"subject":opts.name.test("New chat")?"newChat":"namedCreate"),
         getByText:text=>new Locator(text instanceof RegExp?"popupTitle":"newGroup"),
         locator:()=>new Locator("unused")};
       module.exports={state,chromium:{launchPersistentContext:async()=>({pages:()=>[page],close:async()=>{state.closed=true;}})}};
@@ -482,16 +490,40 @@ test("user-supplied ic-check SVG is scoped to the group form and uses automatic 
     const {state}=require(path.join(pkg,"index.js"));
     const registry=createRegistry({assistantRoot,whatsappRoot,groupRunner:createGroupRunner({whatsappRoot,profileDir:path.join(root,"profile")})});
     const requests=[];
+    let clock;
     const result=await runAgent({
       task:"Create test group",registry,
       chat:async()=>JSON.stringify({type:"tool",name:TOOL,arguments:{groupName}}),
-      onProgress:message=>{if(message.includes("manually select"))state.stage="form";},
-      approve:async req=>{requests.push(req);if(requests.length===2){assert.equal(state.name,groupName);assert.ok(!state.clicks.some(x=>x.startsWith("svg")));}return true;}
+      onProgress:message=>{
+        if(message.includes("manually select"))state.stage="form";
+        if(wrapper==="disabled_scoped"&&message.startsWith("Group name confirmed. Looking")){
+          let now=Date.now();
+          clock=t.mock.method(Date,"now",()=>now+=8000);
+        }
+      },
+      approve:async req=>{
+        requests.push(req);
+        if(requests.length===2){
+          assert.equal(state.name,groupName);assert.ok(!state.clicks.some(x=>x.startsWith("svg")));
+          if(wrapper==="disabled_scoped")return false;
+        }
+        return true;
+      }
     });
+    if(clock)clock.mock.restore();
+    if(wrapper==="disabled_scoped"){
+      assert.equal(result.status,"denied",result.answer);
+      assert.equal(requests[1].arguments.action,"manual_create_group");
+      assert.equal(requests[1].arguments.control,"SVG_BUTTON_DISABLED");
+      assert.deepEqual(state.clicks,["newChat","newGroup"]);
+      assert.equal(state.closed,true);
+      continue;
+    }
     assert.equal(result.status,"completed",result.answer);
     assert.equal(requests[1].arguments.action,"create_group");
-    assert.equal(requests[1].arguments.control,wrapper==="button"?"SVG_BUTTON":"SVG_ICON");
-    assert.deepEqual(state.clicks,["newChat","newGroup",wrapper==="button"?"svgButton":"svg"]);
+    const hasWrapper=["button","named_ambiguous","named_disabled"].includes(wrapper);
+    assert.equal(requests[1].arguments.control,wrapper==="nested_svg_button"?"SVG_NEAREST_BUTTON":hasWrapper?"SVG_BUTTON":"SVG_ICON");
+    assert.deepEqual(state.clicks,["newChat","newGroup",wrapper==="nested_svg_button"?"nearestButton":hasWrapper?"svgButton":"svg"]);
     assert.ok(state.selectors.some(s=>s.includes('normalize-space(.)="ic-check"')));
     assert.equal(state.closed,true);
   }
