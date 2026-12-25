@@ -19,6 +19,7 @@ const DIAGNOSTICS = Object.freeze({
   CHROME_START: "Google Chrome could not be started. Check that Chrome is installed and another agent is not using its browser profile.",
   WHATSAPP_LOAD: "Chrome started but WhatsApp Web could not be loaded. Check that https://web.whatsapp.com opens in your regular Chrome browser.",
   PAGE_CHANGED: "The browser was closed or left WhatsApp Web. Restart the task after checking your browser.",
+  WHATS_NEW_POPUP: "The WhatsApp release-notes popup could not be dismissed automatically. Close that popup manually before starting again.",
   LOGIN_OR_NEW_CHAT: "WhatsApp login or the New chat control was not detected within five minutes. Scan the QR code and keep WhatsApp Web open in English.",
   GROUP_ALREADY_ACTIVE: "A matching group or existing group wizard is already active. Check WhatsApp before attempting creation again.",
   NEW_CHAT_CONTROL: "The New chat control could not be opened safely. The WhatsApp Web layout may have changed.",
@@ -118,7 +119,7 @@ async function oneVisible(locator) {
 }
 
 function createBrowserUI({ whatsappRoot, profileDir }) {
-  let context, page;
+  let context, page, popupClickAttempted = false;
   // Union exact accessible labels with explicit title/placeholder variants.
   // Never use generic checkmark icons, arbitrary editable fields or first().
   const nameBox = () => page.getByRole("textbox", { name: /^(?:group name|group subject|subject|type group subject here)(?: \(optional\))?$/i })
@@ -147,6 +148,50 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
     if (!await oneVisible(locator)) throw new Error("Ambiguous or missing control.");
     checkAbort(signal);
     await locator.click({ timeout: 4000 });
+  }
+  const whatsNewTitle = () => page.getByText(/^What['’]s new on WhatsApp Web$/i).filter({ visible: true });
+  async function dismissWhatsNew(signal, onProgress) {
+    checkAbort(signal);
+    checkOrigin();
+    const title = whatsNewTitle();
+    if (!await title.count()) return false;
+
+    // Only the informational popup shown by the user. Scope the action to
+    // its dialog, never click a global Continue button, grant permissions,
+    // accept terms, or dismiss arbitrary dialogs.
+    let dialog = page.locator('dialog, [role="dialog"], [aria-modal="true"]')
+      .filter({ has: title }).filter({ visible: true });
+    if (!await dialog.count()) {
+      dialog = page.locator('[data-animate-modal-popup="true"]')
+        .filter({ has: title }).filter({ visible: true });
+    }
+    if (!await dialog.count() && await oneVisible(title)) {
+      // Some versions omit dialog semantics. Match the nearest small
+      // container with the exact heading and the release-note text shown
+      // in this popup, not a generic ancestor of an unrelated Continue.
+      const container = title.locator('xpath=ancestor::div[.//*[normalize-space(.)="Links in polls are now clickable."] and .//*[normalize-space(.)="Continue"]][1]').filter({ visible: true });
+      if (await oneVisible(container)) {
+        const box = await container.boundingBox({ timeout: 1000 }).catch(() => null);
+        if (box && box.width <= 720 && box.height <= 1000) dialog = container;
+      }
+    }
+    let clicked = false;
+    if (!popupClickAttempted && await oneVisible(title) && await oneVisible(dialog)) {
+      let control = dialog.getByRole("button", { name: /^Continue$/i }).filter({ visible: true });
+      if (!await control.count()) control = dialog.getByText("Continue", { exact: true }).filter({ visible: true });
+      if (await oneVisible(control)) {
+        onProgress("Dismissing the WhatsApp What's new information popup.");
+        popupClickAttempted = true;
+        try { await click(control, signal); clicked = true; } catch { /* No repeat click. */ }
+      }
+    }
+    checkAbort(signal);
+    checkOrigin();
+    if (!clicked || await title.count()) {
+      onProgress("If the What's new on WhatsApp Web popup is still visible, close it or click Continue. Waiting for it to disappear.");
+    }
+    await waitFor(async () => !(await title.count()), signal, "WHATS_NEW_POPUP", 120000);
+    return true;
   }
   async function ready(name) {
     const field = nameBox(), button = createButton();
@@ -184,21 +229,32 @@ function createBrowserUI({ whatsappRoot, profileDir }) {
       const newChat = page.getByRole("button", { name: /^new chat$/i })
         .or(page.locator('button[title="New chat" i], [role="button"][title="New chat" i], button[aria-label="New chat" i], [role="button"][aria-label="New chat" i]'))
         .filter({ visible: true });
-      await waitFor(() => oneVisible(newChat), signal, "LOGIN_OR_NEW_CHAT");
+      await waitFor(async () => {
+        await dismissWhatsNew(signal, onProgress);
+        return oneVisible(newChat);
+      }, signal, "LOGIN_OR_NEW_CHAT");
       if (await groupHeader(groupName).filter({ visible: true }).count() || await nameBox().count()) throw new GroupError("GROUP_ALREADY_ACTIVE");
       onProgress("WhatsApp login detected. Opening New chat and New group.");
       // Navigation failures are recoverable with manual help. Never force
       // clicks or retry an uncertain click. Keep the page open and wait for
       // the user to reach the exact group creation form themselves.
       try {
+        // An informational popup may mount just after the logged-in controls.
+        // A trial click checks actionability without dispatching a click.
+        await dismissWhatsNew(signal, onProgress);
+        try { await newChat.click({ trial: true, timeout: 4000 }); }
+        catch (error) {
+          if (!await dismissWhatsNew(signal, onProgress)) throw error;
+        }
         await click(newChat, signal);
         const newGroup = page.getByText("New group", { exact: true }).filter({ visible: true });
         await waitFor(() => oneVisible(newGroup), signal, "NEW_GROUP_CONTROL", 15000);
         await click(newGroup, signal);
         return "automatic";
-      } catch {
+      } catch (error) {
         checkAbort(signal);
         checkOrigin();
+        if (error instanceof GroupError && error.code === "WHATS_NEW_POPUP") throw error;
         return "manual";
       }
     },

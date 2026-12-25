@@ -92,7 +92,11 @@ Create a WhatsApp group named "BTK Test Group" with members I manually select wh
 ```
 
 1. Approve the exact group name to open WhatsApp Web in a dedicated local Chrome profile.
-2. Scan the QR code if prompted, using your own authorized account.
+2. Scan the QR code if prompted, using your own authorized account. If the
+   uniquely identified "What's new on WhatsApp Web" informational popup
+   appears, the agent clicks its scoped Continue button once and waits for
+   the popup to disappear. If it cannot safely identify the popup's button,
+   dismiss it manually. Other prompts and permissions are not accepted.
 3. The agent attempts to open the New group wizard. If the automatic New chat
    or New group click fails, the browser stays open and the dashboard displays
    manual navigation instructions. Click New chat > New group yourself (or

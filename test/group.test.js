@@ -234,7 +234,8 @@ test("browser adapter recovers from either navigation click failing without clos
         async isEnabled(){return true;}
         async fill(name){state.name=name;}
         async evaluate(){return state.name;}
-        async click(){
+        async click(options={}){
+          if(options.trial)return;
           state.clicks.push(this.kind);
           if(this.kind===${JSON.stringify(failAt)})throw new Error("mock navigation click failed");
           if(this.kind==="newChat")state.stage="menu";
@@ -244,7 +245,7 @@ test("browser adapter recovers from either navigation click failing without clos
       const page={
         goto:async()=>{},url:()=>"https://web.whatsapp.com/",isClosed:()=>state.closed,
         getByRole:(role,opts)=>new Locator(role==="textbox"?"subject":opts.name.test("New chat")?"newChat":"create"),
-        getByText:()=>new Locator("newGroup"),
+        getByText:(text)=>new Locator(text instanceof RegExp?"popupTitle":"newGroup"),
         locator:()=>new Locator("unused")
       };
       module.exports={state,chromium:{launchPersistentContext:async()=>({
@@ -279,5 +280,82 @@ test("browser adapter recovers from either navigation click failing without clos
     assert.equal(state.clicks.filter(x=>x===failAt).length,1);
     assert.equal(state.clicks.filter(x=>x==="create").length,1);
     assert.equal(state.closed,true);
+  }
+});
+
+test("known release-notes popup is dismissed once; late, unlabelled, ambiguous and unrelated prompts are handled safely", async t => {
+  for (const scenario of ["known", "late", "unlabelled", "ambiguous", "unrelated"]) {
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),"agent-whatsapp-popup-"));
+    t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+    const whatsappRoot=path.join(root,"wa"),assistantRoot=path.join(root,"assistant");
+    const pkg=path.join(whatsappRoot,"node_modules","playwright");
+    fs.mkdirSync(pkg,{recursive:true});fs.mkdirSync(assistantRoot);
+    fs.writeFileSync(path.join(whatsappRoot,"package.json"),"{}");
+    fs.writeFileSync(path.join(whatsappRoot,"server.js"),"// fixture");
+    fs.writeFileSync(path.join(pkg,"index.js"),`
+      const scenario=${JSON.stringify(scenario)};
+      const state={popup:scenario!=="late",lateAppeared:false,stage:"chat",clicks:[],closed:false,name:""};
+      class Locator {
+        constructor(kind){this.kind=kind;}
+        or(){return this;}
+        filter(){return this;}
+        locator(){return new Locator("container");}
+        getByRole(){return new Locator("continue");}
+        getByText(){return new Locator(this.kind==="headerContainer"?"header":"continue");}
+        async boundingBox(){return {width:420,height:480};}
+        async count(){
+          if(this.kind==="title")return Number(state.popup&&scenario!=="unrelated");
+          if(this.kind==="dialog")return Number(state.popup&&scenario!=="unlabelled"&&scenario!=="unrelated");
+          if(this.kind==="container")return Number(state.popup&&scenario==="unlabelled");
+          if(this.kind==="continue")return state.popup?(scenario==="ambiguous"?2:1):0;
+          return Number((this.kind==="newChat"&&state.stage==="chat")||
+            (this.kind==="newGroup"&&state.stage==="menu")||
+            (["subject","create"].includes(this.kind)&&state.stage==="form")||
+            (this.kind==="header"&&state.stage==="created"));
+        }
+        async isVisible(){return (await this.count())===1;}
+        async isEnabled(){return true;}
+        async fill(name){state.name=name;}
+        async evaluate(){return state.name;}
+        async click(opts={}){
+          if(opts.trial){
+            if(scenario==="late"&&!state.lateAppeared){state.popup=true;state.lateAppeared=true;}
+            if(state.popup)throw new Error("popup blocking click");
+            return;
+          }
+          state.clicks.push(this.kind);
+          if(this.kind==="continue")state.popup=false;
+          if(this.kind==="newChat"){if(state.popup)throw new Error("blocked");state.stage="menu";}
+          if(this.kind==="newGroup")state.stage="selection";
+          if(this.kind==="create")state.stage="created";
+        }
+      }
+      const page={goto:async()=>{},url:()=>"https://web.whatsapp.com/",isClosed:()=>state.closed,
+        getByRole:(role,opts)=>new Locator(role==="textbox"?"subject":opts.name.test("New chat")?"newChat":"create"),
+        getByText:text=>new Locator(text instanceof RegExp?"title":"newGroup"),
+        locator:selector=>new Locator(selector.startsWith("dialog")?"dialog":selector==="#main header"?"headerContainer":"unused")};
+      module.exports={state,chromium:{launchPersistentContext:async()=>({pages:()=>[page],close:async()=>{state.closed=true;}})}};
+    `);
+    const {state}=require(path.join(pkg,"index.js"));
+    const registry=createRegistry({assistantRoot,whatsappRoot,groupRunner:createGroupRunner({whatsappRoot,profileDir:path.join(root,"profile")})});
+    let approvals=0;
+    const result=await runAgent({
+      task:"Create test group",registry,
+      chat:async()=>JSON.stringify({type:"tool",name:TOOL,arguments:{groupName}}),
+      onProgress:message=>{
+        if(message.startsWith("If the What's new"))state.popup=false;
+        if(message.includes("manually select")||message.includes("Manual navigation needed")) {
+          state.popup=false;
+          state.stage="form";
+        }
+      },
+      approve:async()=>{approvals++;return true;}
+    });
+    assert.equal(result.status,"completed",scenario+": "+result.answer);
+    const automatic=["known","late","unlabelled"].includes(scenario);
+    assert.equal(state.clicks.filter(x=>x==="continue").length,automatic?1:0,scenario);
+    if(automatic)assert.ok(state.clicks.indexOf("continue")<state.clicks.indexOf("newChat"));
+    assert.equal(state.clicks.filter(x=>x==="create").length,1);
+    assert.equal(approvals,2);
   }
 });
