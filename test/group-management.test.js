@@ -163,12 +163,14 @@ test("browser adapter confines invite read to matching group info and scoped inv
 });
 
 test("browser adapter searches the exact group, auto-opens unique match and Group info; ambiguous results never clicked",async t=>{
-  for(const scenario of ["unique","duplicate","changed_search","header_failure","already_open"]) {
+  for(const scenario of ["unique","duplicate","changed_search","header_failure","already_open",
+    "rerender","nbsp","keyboard_retry","keyboard_ignored","cleared_after_match"]) {
     const name='Agent "Test" Group';
     let stage=scenario==="already_open"?"chat":"home",query="",closed=false;
     const events=[],progress=[];
+    let generation=0,reads=0;
     class Locator{
-      constructor(kind){this.kind=kind;}
+      constructor(kind){this.kind=kind;this.generation=generation;}
       filter(){return this;}
       or(){return this;}
       locator(selector){
@@ -192,6 +194,7 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
       }
       async count(){
         if(this.kind==="match"&&stage==="results")return scenario==="duplicate"?2:1;
+        if(this.kind==="search"&&scenario==="rerender"&&this.generation!==generation)return 0;
         return Number(this.kind==="search"&&["home","results"].includes(stage)||
           this.kind==="active"&&["chat","info"].includes(stage)||
           ["heading","infoPanel","inviteControl"].includes(this.kind)&&stage==="info");
@@ -201,10 +204,22 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
       async fill(text){
         assert.equal(this.kind,"search");assert.equal(text,name);
         events.push("fillExactSearch");
-        query=scenario==="changed_search"?"different group":text;
+        query=scenario==="changed_search"?"different group":
+          ["keyboard_retry","keyboard_ignored"].includes(scenario)?"":text;
+        if(scenario==="rerender")generation++;
         stage="results";
       }
-      async evaluate(){assert.equal(this.kind,"search");return query;}
+      async pressSequentially(text){
+        assert.equal(this.kind,"search");assert.equal(query,"");assert.equal(text,name);
+        events.push("keyboardRetry");
+        if(scenario==="keyboard_retry")query=text;
+      }
+      async evaluate(){
+        assert.equal(this.kind,"search");
+        if(scenario==="cleared_after_match"&&++reads>2)query="";
+        if(scenario==="nbsp")return query.replace(/ /g,"\u00a0");
+        return query;
+      }
       async click(){
         events.push(this.kind);
         if(this.kind==="match"){
@@ -227,13 +242,17 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
       if(msg.startsWith("Automatic group navigation paused")) stage="info"; // user resolves it
     });
     assert.equal(info.inviteAvailable,true,scenario);
-    if(scenario==="unique")assert.deepEqual(events,["fillExactSearch","match","active"]);
+    if(["unique","rerender","nbsp"].includes(scenario))assert.deepEqual(events,["fillExactSearch","match","active"]);
+    if(scenario==="keyboard_retry")assert.deepEqual(events,["fillExactSearch","keyboardRetry","match","active"]);
+    if(scenario==="keyboard_ignored")assert.deepEqual(events,["fillExactSearch","keyboardRetry"]);
+    if(scenario==="cleared_after_match")assert.deepEqual(events,["fillExactSearch"]);
     if(scenario==="already_open")assert.deepEqual(events,["active"]);
     if(scenario==="duplicate"||scenario==="changed_search")assert.deepEqual(events,["fillExactSearch"]);
     if(scenario==="header_failure")assert.deepEqual(events,["fillExactSearch","match","active"]);
     assert.equal(progress.some(msg=>msg.startsWith("Automatic group navigation paused")),
-      ["duplicate","changed_search","header_failure"].includes(scenario));
+      ["duplicate","changed_search","header_failure","keyboard_ignored","cleared_after_match"].includes(scenario));
     if(scenario==="duplicate")assert.ok(progress.some(msg=>msg.includes("SEARCH_AMBIGUOUS")));
+    if(["keyboard_ignored","cleared_after_match"].includes(scenario))assert.ok(progress.some(msg=>msg.includes("SEARCH_EMPTY")));
     await ui.close();
     assert.equal(closed,true);
   }

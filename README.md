@@ -175,6 +175,13 @@ it asks you to select the intended group manually. It confirms the exact
 group name and reports whether a unique Invite via link control is visible.
 It does not change settings or read any member list.
 
+The search adapter re-detects the main search field as WhatsApp updates
+its UI, allows the input to settle, and retries keyboard input once if
+the field remains empty. A different nonempty query, missing search field,
+or duplicate exact result stops automatic navigation. No fuzzy match is
+clicked. Search diagnostics distinguish empty, changed and missing fields
+without exposing the contents of the search box.
+
 Next test (only for a group whose invite link you are authorized to manage):
 
 ```

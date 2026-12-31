@@ -17,6 +17,8 @@ const DIAGNOSTICS = Object.freeze({
   SEARCH_RESULTS: "A unique exact search result was not found.",
   SEARCH_AMBIGUOUS: "Several visible search results match the exact group name.",
   SEARCH_CHANGED: "The main chat search field changed during the search.",
+  SEARCH_EMPTY: "WhatsApp did not retain the requested group name after text entry.",
+  SEARCH_REPLACED: "The main chat search field could not be confirmed after text entry.",
   GROUP_HEADER: "The exact group header could not be confirmed after opening the search result.",
   GROUP_INFO: "Group info did not open or the visible chat is not a group.",
   GROUP_CHANGED: "The active group or its info panel changed. No invite link was read.",
@@ -157,10 +159,42 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
     // string selector. groupArgs rejects control characters.
     return page.locator("#pane-side").locator('span[title=' + JSON.stringify(name) + ']').filter({visible:true});
   }
-  async function searchMatches(search,name) {
-    if (!await oneVisible(search)) return false;
-    const value=await search.evaluate(el=>typeof el.value==="string"?el.value:(el.innerText??el.textContent),undefined,{timeout:3000});
-    return typeof value==="string" && value.replace(/[\u200b\u200e\u200f\u2060\ufeff]/g,"").trim()===name;
+  async function searchState(name,signal) {
+    checkOrigin(signal);
+    // WhatsApp may replace the editor or change its accessible name after
+    // input. Resolve the current main search field each time, not the old
+    // locator. Never read chat results or other editors to infer the query.
+    const search=await findSearch();
+    if (!search || !await oneVisible(search)) return {kind:"missing"};
+    let value;
+    try {
+      value=await search.evaluate(el=>typeof el.value==="string"?el.value:(el.innerText??el.textContent),undefined,{timeout:1000});
+    } catch {
+      return {kind:"missing"};
+    }
+    if (typeof value!=="string") return {kind:"missing"};
+    // Contenteditable can represent ordinary typed spaces as NBSPs.
+    // This normalization is only for the search input, never group titles.
+    const normalized=value.replace(/[\u200b\u200e\u200f\u2060\ufeff]/g,"").replace(/\u00a0/g," ").trim();
+    return {kind:normalized===name.replace(/\u00a0/g," ")?"exact":normalized===""?"empty":"different",search};
+  }
+  async function settleSearch(name,signal) {
+    // Allow React/contenteditable updates to settle. Only a continuously
+    // empty field can qualify for one keyboard retry. Never overwrite a
+    // different nonempty query or retry after an exact query was seen.
+    const until=Date.now()+2000;
+    let state,onlyEmpty=true,exact=0;
+    do {
+      state=await searchState(name,signal);
+      if(state.kind==="different") throw new ManagementError("SEARCH_CHANGED");
+      if(state.kind!=="empty") onlyEmpty=false;
+      exact=state.kind==="exact"?exact+1:0;
+      if(exact>=2) return {kind:"exact"};
+      await delay(250,undefined,{signal});
+    } while(Date.now()<until);
+    if(state.kind==="empty" && onlyEmpty) return state;
+    throw new ManagementError(state.kind==="missing"?"SEARCH_REPLACED":
+      state.kind==="empty"?"SEARCH_EMPTY":"SEARCH_CHANGED");
   }
   async function autoOpenGroup(name,signal,onProgress) {
     // First wait for login, an already-open intended chat, or the exact
@@ -175,19 +209,40 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
       onProgress("Entering the exact group name in the main WhatsApp chat search.");
       checkOrigin(signal);
       await search.fill(name,{timeout:4000});
+      const settled=await settleSearch(name,signal);
+      if(settled.kind==="empty"){
+        // Some contenteditable search implementations ignore synthetic
+        // fill input. Retry once using real keyboard events, only if the
+        // fresh main search field is still uniquely visible and empty.
+        const fresh=await searchState(name,signal);
+        if(fresh.kind!=="empty") throw new ManagementError("SEARCH_CHANGED");
+        onProgress("WhatsApp did not retain the search text. Retrying once with keyboard input.");
+        checkOrigin(signal);
+        await fresh.search.pressSequentially(name,{delay:40,timeout:10000});
+        const retry=await settleSearch(name,signal);
+        if(retry.kind!=="exact") throw new ManagementError("SEARCH_EMPTY");
+      }
       const match=exactResult(name);
       // Wait for the results to settle. A changing/duplicate result must
       // never be resolved with first(), Enter, fuzzy matching or force-click.
-      let stable=0;
+      let stable=0,unconfirmedSince=null;
       await waitFor(async()=>{
-        if (!await searchMatches(search,name)) throw new ManagementError("SEARCH_CHANGED");
+        const state=await searchState(name,signal);
+        if(state.kind==="different") throw new ManagementError("SEARCH_CHANGED");
+        if(state.kind!=="exact"){
+          stable=0;
+          unconfirmedSince??=Date.now();
+          if(Date.now()-unconfirmedSince>=2000) throw new ManagementError(state.kind==="missing"?"SEARCH_REPLACED":"SEARCH_EMPTY");
+          return false;
+        }
+        unconfirmedSince=null;
         const count=await match.count();
         if (count>1) throw new ManagementError("SEARCH_AMBIGUOUS");
         stable=count===1&&await match.isVisible()?stable+1:0;
         return stable>=3;
       },signal,"SEARCH_RESULTS",15000);
       checkOrigin(signal);
-      if (!await searchMatches(search,name)) throw new ManagementError("SEARCH_CHANGED");
+      if ((await searchState(name,signal)).kind!=="exact") throw new ManagementError("SEARCH_CHANGED");
       if (!await oneVisible(match)) throw new ManagementError("SEARCH_AMBIGUOUS");
       onProgress("Opening the uniquely matched existing chat.");
       await match.click({timeout:4000});
