@@ -274,6 +274,22 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
     }
     return false;
   }
+  async function dedicatedGroupInfoButton(name){
+    // User-supplied WhatsApp header: the clickable Group info button is
+    // a sibling overlay of the chat-title span, not a title ancestor.
+    // Use the actual test IDs and exact label, never the neighboring
+    // Search/Menu buttons or generated CSS classes.
+    const container=page.locator('#main header[data-testid="conversation-header"] [data-testid="conversation-info-header"]').filter({visible:true});
+    const count=await container.count();
+    if(count===0)return null; // Older layout: use the existing safe path.
+    if(count!==1 || !await oneVisible(container))throw new ManagementError("GROUP_INFO_CONTROL");
+    const title=container.locator('[data-testid="conversation-info-header-chat-title"]')
+      .and(container.getByText(name,{exact:true})).filter({visible:true});
+    if(!await oneVisible(title))throw new ManagementError("GROUP_HEADER");
+    const button=container.locator('button[data-testid="conversation-info-header-button"][type="button"][title="Group info"][aria-label="Group info"][aria-disabled="false"]').filter({visible:true});
+    if(!await oneVisible(button)||!await button.isEnabled({timeout:1000}))throw new ManagementError("GROUP_INFO_CONTROL");
+    return button;
+  }
   async function clickDescriptionHeader(name,title,control,signal){
     // Try the semantic title control first, without dispatching a click.
     // If WhatsApp's title span is pointer-events:none, the exact title's
@@ -381,19 +397,22 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
     if (!contextReady) {
       const title=activeHeader(name);
       if (!await oneVisible(title)) throw new ManagementError("GROUP_HEADER");
-      // The text itself may have pointer-events:none. Prefer its nearest
-      // semantic button ancestor inside the verified chat header, never
-      // the search, menu or calling buttons elsewhere in the header.
-      const button=title.locator('xpath=ancestor::*[self::button or @role="button"][ancestor::header][1]').filter({visible:true});
-      const count=await button.count();
-      if(count>1)throw new ManagementError("GROUP_INFO_CONTROL");
-      const control=count===1?button:title;
+      const dedicated=await dedicatedGroupInfoButton(name);
+      let control=dedicated;
+      if(!control){
+        // Older layouts may use a semantic title ancestor instead.
+        const button=title.locator('xpath=ancestor::*[self::button or @role="button"][ancestor::header][1]').filter({visible:true});
+        const count=await button.count();
+        if(count>1)throw new ManagementError("GROUP_INFO_CONTROL");
+        control=count===1?button:title;
+      }
       if(!await oneVisible(control))throw new ManagementError("GROUP_INFO_CONTROL");
       checkOrigin(signal);
       onProgress("Opening Group info for the matched group.");
       try{
         await sameGroup(name,signal);
-        if(action===DESCRIPTION)await clickDescriptionHeader(name,title,control,signal);
+        if(dedicated)await dedicated.click({timeout:6000});
+        else if(action===DESCRIPTION)await clickDescriptionHeader(name,title,control,signal);
         else await control.click({timeout:6000});
       }catch{
         // A click may already have opened the panel before the element

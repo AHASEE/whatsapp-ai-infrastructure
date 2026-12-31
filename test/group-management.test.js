@@ -365,3 +365,62 @@ test("new group welcome card opens its own invite control only after approval an
     if(success)assert.ok(r.message.includes(link));
   }
 });
+
+test("actual conversation-info-header-button is a sibling of the title and is clicked only for the exact group",async()=>{
+  for(const scenario of ["description","inspect","disabled","duplicate","wrong_title","missing_button"]){
+    let stage="chat";
+    const clicks=[],progress=[];
+    class Locator{
+      constructor(kind){this.kind=kind;}
+      filter(){return this;}
+      and(other){assert.equal(this.kind,"scopedTitle");assert.equal(other.kind,scenario==="wrong_title"?"missing":"scopedTitle");return other;}
+      locator(selector){
+        if(this.kind==="infoContainer"&&selector==='[data-testid="conversation-info-header-chat-title"]')return new Locator("scopedTitle");
+        if(this.kind==="infoContainer"){
+          assert.match(selector,/button\[data-testid="conversation-info-header-button"\]/);
+          assert.match(selector,/\[aria-label="Group info"\]/);
+          assert.match(selector,/\[title="Group info"\]/);
+          return new Locator("dedicatedButton");
+        }
+        if(this.kind==="heading")return new Locator("infoPanel");
+        throw Error("Never use the title ancestor or other header controls on this layout");
+      }
+      getByText(value){
+        if(this.kind==="header")return new Locator(value===groupName?"active":"missing");
+        if(this.kind==="infoContainer")return new Locator(value===groupName&&scenario!=="wrong_title"?"scopedTitle":"missing");
+        if(this.kind==="infoPanel")return new Locator("inviteControl");
+        throw Error("Unexpected text locator");
+      }
+      async count(){
+        if(this.kind==="dedicatedButton"&&scenario==="duplicate")return 2;
+        if(this.kind==="dedicatedButton"&&scenario==="missing_button")return 0;
+        return Number(["active","infoContainer","scopedTitle","dedicatedButton"].includes(this.kind)||
+          ["heading","infoPanel","inviteControl"].includes(this.kind)&&stage==="info");
+      }
+      async isVisible(){return (await this.count())===1;}
+      async isEnabled(){return scenario!=="disabled";}
+      async boundingBox(){return {width:420,height:600};}
+      async click(){
+        assert.equal(this.kind,"dedicatedButton");
+        assert.ok(["description","inspect"].includes(scenario));
+        clicks.push(this.kind);stage="info";
+      }
+    }
+    const page={
+      url:()=>"https://web.whatsapp.com/",isClosed:()=>false,
+      locator:sel=>new Locator(sel==="#main header"?"header":sel.includes('header[data-testid="conversation-header"]')&&sel.includes('[data-testid="conversation-info-header"]')?"infoContainer":"missing"),
+      getByText:text=>new Locator(text==="Group info"?"heading":"missing")
+    };
+    const ui=createManagementUI({},()=>({open:async()=>{},page:()=>page,dismissReleaseNotes:async()=>{},close:async()=>{}}));
+    await ui.open();
+    const info=await ui.waitForGroup(groupName,undefined,msg=>{
+      progress.push(msg);
+      if(msg.startsWith("Automatic group navigation paused"))stage="info"; // authorized manual navigation
+    },scenario==="inspect"?INSPECT:DESCRIPTION);
+    assert.equal(info.inviteAvailable,scenario==="inspect");
+    const automatic=["description","inspect"].includes(scenario);
+    assert.deepEqual(clicks,automatic?["dedicatedButton"]:[]);
+    assert.equal(progress.some(msg=>msg.startsWith("Automatic group navigation paused")),!automatic,scenario);
+    await ui.close();
+  }
+});
