@@ -192,6 +192,8 @@ Get the invite link for WhatsApp group "Agent Test 03".
 
 1. Approve the initial action. The agent opens the unique exact matching
    group's **Group info** automatically (or asks for manual navigation if needed).
+   For a newly created group with WhatsApp's verified "You created this group"
+   welcome card, the agent can use the card's dedicated invite button instead.
 2. Review the exact group name and grant the separate invite-link approval.
 3. The agent attempts to open the scoped **Invite via link** screen. If that
    control cannot be located safely, follow the dashboard's manual navigation

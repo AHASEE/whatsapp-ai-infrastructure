@@ -20,6 +20,8 @@ const DIAGNOSTICS = Object.freeze({
   SEARCH_EMPTY: "WhatsApp did not retain the requested group name after text entry.",
   SEARCH_REPLACED: "The main chat search field could not be confirmed after text entry.",
   GROUP_HEADER: "The exact group header could not be confirmed after opening the search result.",
+  GROUP_INFO_CONTROL: "The group title was visible, but its Group info control was ambiguous.",
+  GROUP_INFO_CLICK: "The verified group title control could not be clicked safely.",
   GROUP_INFO: "Group info did not open or the visible chat is not a group.",
   GROUP_CHANGED: "The active group or its info panel changed. No invite link was read.",
   INVITE_PANEL: "The invite screen was not confirmed. Check that you are authorized to manage this group and that its Invite via link screen is open.",
@@ -49,8 +51,9 @@ async function runManagement({ action, groupName, ui, signal, requestApproval, o
     checkAbort(signal);
     stage = "GROUP_SELECTION";
     onProgress("Searching WhatsApp for the exact existing group named " + groupName +
-      " and opening Group info. If navigation is ambiguous, the dashboard will request your help. No chat or participant data will be collected.");
-    const info = await ui.waitForGroup(groupName, signal, onProgress);
+      (action===INVITE?" and finding its Group info or dedicated invite control.":" and opening Group info.")+
+      " If navigation is ambiguous, the dashboard will request your help. No chat or participant data will be collected.");
+    const info = await ui.waitForGroup(groupName, signal, onProgress,action);
     checkAbort(signal);
     if (action === INSPECT) {
       return result("completed", "Confirmed the exact active group header and Group info for " + groupName +
@@ -75,7 +78,7 @@ async function runManagement({ action, groupName, ui, signal, requestApproval, o
     checkAbort(signal);
     onProgress(automatic
       ? "Checking the authorized invite-link screen. Do not click Send, Share or Reset link."
-      : "In the currently verified group info, click Invite via link yourself. Do not click Send, Share or Reset link. The agent will read the link only from that invite screen.");
+      : "In the currently verified group, click Invite via link yourself. Do not click Send, Share or Reset link. The agent will read the link only from that invite screen.");
     stage = "INVITE_LINK";
     const link = normalizeInvite(await ui.readInvite(groupName,signal));
     checkAbort(signal);
@@ -97,9 +100,32 @@ async function oneVisible(locator) {
 }
 function createManagementUI(options, sessionFactory=createManagementSession) {
   const session = sessionFactory(options);
-  let page,searchAnchor=null,searchBounds=null;
+  let page,searchAnchor=null,searchBounds=null,groupContext="info";
   const activeHeader = name => page.locator("#main header").getByText(name,{exact:true}).filter({visible:true});
   const infoHeading = () => page.getByText("Group info",{exact:true}).filter({visible:true});
+  async function welcomeInviteControl() {
+    // A newly created group's official welcome card may contain the
+    // actual invite action directly in the active chat. Do not use a
+    // matching message, arbitrary link or a button in another chat.
+    const main=page.locator("#main");
+    const heading=main.getByText("You created this group",{exact:true}).filter({visible:true});
+    if(!await oneVisible(heading))return null;
+    const card=heading.locator('xpath=ancestor::*[self::div or self::section][.//*[normalize-space(.)="Members can add people or invite them using a link."] and .//*[normalize-space(.)="Invite to group via link"]][1]').filter({visible:true});
+    if(!await oneVisible(card))return null;
+    const box=await card.boundingBox({timeout:1000}).catch(()=>null);
+    if(!box || box.width>900 || box.height>1000)return null;
+    const explanation=card.getByText("Members can add people or invite them using a link.",{exact:true}).filter({visible:true});
+    if(!await oneVisible(explanation))return null;
+    const control=card.getByRole("button",{name:"Invite to group via link",exact:true}).filter({visible:true});
+    if(await control.count())return await oneVisible(control)?control:null;
+    // Icon labels may augment the button's accessible name. Require its
+    // exact visible text and a semantic button within this same card.
+    const label=card.getByText("Invite to group via link",{exact:true}).filter({visible:true});
+    if(!await oneVisible(label))return null;
+    const parent=label.locator('xpath=ancestor-or-self::*[self::button or @role="button"][1]')
+      .and(card.locator('button, [role="button"]')).filter({visible:true});
+    return await oneVisible(parent)?parent:null;
+  }
   async function inviteControl() {
     const heading=infoHeading();
     if (!await oneVisible(heading)) return null;
@@ -131,7 +157,9 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
   }
   async function checkGroup(name,signal) {
     await sameGroup(name,signal);
-    if (!await oneVisible(infoHeading())) throw new ManagementError("GROUP_CHANGED");
+    if(groupContext==="welcome"){
+      if(!await welcomeInviteControl())throw new ManagementError("GROUP_CHANGED");
+    }else if (!await oneVisible(infoHeading())) throw new ManagementError("GROUP_CHANGED");
   }
   const SEARCH_LABEL = /^(?:search|search chats|search input textbox|search or start a new chat)$/i;
   const DISTINCT_SEARCH_LABEL = /^(?:search input textbox|search or start a new chat)$/i;
@@ -225,7 +253,19 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
     throw new ManagementError(state.kind==="missing"?"SEARCH_REPLACED":
       state.kind==="empty"?"SEARCH_EMPTY":"SEARCH_CHANGED");
   }
-  async function autoOpenGroup(name,signal,onProgress) {
+  async function confirmGroupContext(name,signal,action) {
+    await sameGroup(name,signal);
+    if(await oneVisible(infoHeading())){
+      groupContext="info";
+      return true;
+    }
+    if(action===INVITE && await welcomeInviteControl()){
+      groupContext="welcome";
+      return true;
+    }
+    return false;
+  }
+  async function autoOpenGroup(name,signal,onProgress,action) {
     // First wait for login, an already-open intended chat, or the exact
     // main search field. QR login remains a user action if required.
     await waitFor(async()=>{
@@ -287,18 +327,33 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
         searchBounds=null;
       }
     }
-    await sameGroup(name,signal);
-    if (!await oneVisible(infoHeading())) {
-      const header=activeHeader(name);
-      if (!await oneVisible(header)) throw new ManagementError("GROUP_HEADER");
+    if (!await confirmGroupContext(name,signal,action)) {
+      const title=activeHeader(name);
+      if (!await oneVisible(title)) throw new ManagementError("GROUP_HEADER");
+      // The text itself may have pointer-events:none. Prefer its nearest
+      // semantic button ancestor inside the verified chat header, never
+      // the search, menu or calling buttons elsewhere in the header.
+      const button=title.locator('xpath=ancestor::*[self::button or @role="button"][ancestor::header][1]').filter({visible:true});
+      const count=await button.count();
+      if(count>1)throw new ManagementError("GROUP_INFO_CONTROL");
+      const control=count===1?button:title;
+      if(!await oneVisible(control))throw new ManagementError("GROUP_INFO_CONTROL");
       checkOrigin(signal);
       onProgress("Opening Group info for the matched group.");
-      await header.click({timeout:4000});
-      await waitFor(async()=>{
+      try{
         await sameGroup(name,signal);
-        return oneVisible(infoHeading());
+        await control.click({timeout:6000});
+      }catch{
+        // A click may already have opened the panel before the element
+        // detached; do not blindly click a second time.
+        checkOrigin(signal);
+        if(!await confirmGroupContext(name,signal,action))throw new ManagementError("GROUP_INFO_CLICK");
+      }
+      await waitFor(async()=>{
+        return confirmGroupContext(name,signal,action);
       },signal,"GROUP_INFO",15000);
     }
+    if(groupContext==="welcome")onProgress("The exact group is open and its dedicated invite button is visible. Waiting for your separate approval.");
     await checkGroup(name,signal);
   }
   async function invitePanel() {
@@ -324,26 +379,33 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
       await session.open(signal);
       page=session.page();
     },
-    async waitForGroup(name,signal,onProgress) {
+    async waitForGroup(name,signal,onProgress,action=INSPECT) {
+      groupContext="info";
       try {
-        await autoOpenGroup(name,signal,onProgress);
+        await autoOpenGroup(name,signal,onProgress,action);
       } catch(error) {
         checkOrigin(signal);
+        // Recover from a navigation action reporting an error after the
+        // intended group/card was actually opened.
+        if(await oneVisible(activeHeader(name)) && await confirmGroupContext(name,signal,action)){
+          await checkGroup(name,signal);
+          return {inviteAvailable:!!(await (groupContext==="welcome"?welcomeInviteControl():inviteControl()))};
+        }
         const code=error instanceof ManagementError&&Object.hasOwn(DIAGNOSTICS,error.code)?error.code:"GROUP_SELECTION";
         onProgress("Automatic group navigation paused ["+code+"]. "+DIAGNOSTICS[code]+
           " In WhatsApp, select the intended group yourself and click its name/header to open Group info. Waiting for the exact group.");
         await waitFor(async()=>{
           await session.dismissReleaseNotes(signal,onProgress);
-          return await oneVisible(activeHeader(name)) && await oneVisible(infoHeading());
+          return await oneVisible(activeHeader(name)) && await confirmGroupContext(name,signal,action);
         },signal,"GROUP_SELECTION");
       }
       await checkGroup(name,signal);
-      return {inviteAvailable:!!(await inviteControl())};
+      return {inviteAvailable:!!(await (groupContext==="welcome"?welcomeInviteControl():inviteControl()))};
     },
     checkGroup,
     async openInvite(name,signal) {
       await checkGroup(name,signal);
-      const control=await inviteControl();
+      const control=groupContext === "welcome"?await welcomeInviteControl():await inviteControl();
       if (!control) return false;
       // Exactly one navigation click; never reset, send or share a link.
       try {
@@ -391,8 +453,8 @@ function addManagementTools(registry,runner) {
   for(const [name,description,approvalMessage] of [
     [INSPECT,"Find an existing WhatsApp group by the exact user-requested name, open a unique match and verify Group info. Report whether the invite control is visible, without reading members, contacts, descriptions or messages.",
       "Open WhatsApp Web, search only for the exact intended group name, open a unique match and verify Group info. Manual selection is requested if navigation is ambiguous."],
-    [INVITE,"Obtain the invite link of an existing group the user is authorized to manage. Search for the exact group name, open a unique match and verify Group info; the user confirms the intended group before invite access; the link is returned locally in a terminal result and never shared or reset.",
-      "Open WhatsApp Web and search for the exact authorized group name. Open only a unique match and verify Group info, or ask you to select it manually if ambiguous. A separate approval is required before opening and reading the invite link."]
+    [INVITE,"Obtain the invite link of an existing group the user is authorized to manage. Search for the exact group name, open a unique match and verify Group info or the dedicated new-group welcome invite control; the user confirms the intended group before invite access; the link is returned locally in a terminal result and never shared or reset.",
+      "Open WhatsApp Web and search for the exact authorized group name. Open only a unique match and verify Group info or the dedicated welcome invite control, or ask you to select it manually if ambiguous. A separate approval is required before opening and reading the invite link."]
   ]) {
     registry[name]={
       description, schema:{groupName:"exact user-requested existing group name, 1–80 characters; no contact details"},

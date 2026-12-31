@@ -8,7 +8,7 @@ const {runAgent}=require("../src/agent/engine");
 const {executeTask}=require("../src/agent/runtime");
 const {createStore}=require("../src/agent/store");
 const {createRegistry}=require("../src/agent/tools");
-const {INSPECT,INVITE,normalizeInvite,createManagementRunner,createManagementUI}=require("../src/agent/whatsapp-management");
+const {INSPECT,INVITE,normalizeInvite,runManagement,createManagementRunner,createManagementUI}=require("../src/agent/whatsapp-management");
 
 const groupName="Agent Test 03", link="https://chat.whatsapp.com/FixtureOnlyInviteToken123";
 function setup(t,overrides={},enabled=true) {
@@ -163,7 +163,7 @@ test("browser adapter confines invite read to matching group info and scoped inv
 });
 
 test("browser adapter searches the exact group, auto-opens unique match and Group info; ambiguous results never clicked",async t=>{
-  for(const scenario of ["unique","duplicate","changed_search","header_failure","already_open",
+  for(const scenario of ["unique","duplicate","changed_search","header_failure","header_button","already_open",
     "rerender","label_removed","focused_replacement","unrelated_focus","nbsp",
     "keyboard_retry","keyboard_ignored","cleared_after_match"]) {
     const name='Agent "Test" Group';
@@ -181,6 +181,10 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
           return new Locator("match");
         }
         if(this.kind==="heading")return new Locator("infoPanel");
+        if(this.kind==="active"){
+          assert.match(selector,/ancestor::header/);
+          return new Locator("titleButton");
+        }
         throw new Error("Unexpected locator");
       }
       getByRole(role){
@@ -198,7 +202,8 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
         if(this.kind==="search"&&scenario==="rerender"&&this.generation!==generation)return 0;
         if(this.kind==="search"&&stage==="results"&&["label_removed","focused_replacement","unrelated_focus"].includes(scenario))return 0;
         if(this.kind==="focused")return Number(stage==="results"&&["focused_replacement","unrelated_focus"].includes(scenario));
-        return Number(this.kind==="search"&&["home","results"].includes(stage)||
+        return Number(this.kind==="titleButton"&&scenario==="header_button"&&stage==="chat"||
+          this.kind==="search"&&["home","results"].includes(stage)||
           this.kind==="active"&&["chat","info"].includes(stage)||
           ["heading","infoPanel","inviteControl"].includes(this.kind)&&stage==="info");
       }
@@ -244,7 +249,7 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
         events.push(this.kind);
         if(this.kind==="match"){
           assert.notEqual(scenario,"duplicate");assert.equal(query,name);stage="chat";
-        }else if(this.kind==="active"){
+        }else if(this.kind==="active"||this.kind==="titleButton"){
           if(scenario==="header_failure")throw new Error("mock header click blocked");
           stage="info";
         }else throw new Error("Unexpected click");
@@ -271,12 +276,79 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
     if(scenario==="already_open")assert.deepEqual(events,["active"]);
     if(scenario==="duplicate"||scenario==="changed_search")assert.deepEqual(events,["fillExactSearch"]);
     if(scenario==="header_failure")assert.deepEqual(events,["fillExactSearch","match","active"]);
+    if(scenario==="header_button")assert.deepEqual(events,["fillExactSearch","match","titleButton"]);
     assert.equal(progress.some(msg=>msg.startsWith("Automatic group navigation paused")),
       ["duplicate","changed_search","header_failure","keyboard_ignored","cleared_after_match","unrelated_focus"].includes(scenario));
     if(scenario==="duplicate")assert.ok(progress.some(msg=>msg.includes("SEARCH_AMBIGUOUS")));
     if(["keyboard_ignored","cleared_after_match"].includes(scenario))assert.ok(progress.some(msg=>msg.includes("SEARCH_EMPTY")));
     if(scenario==="unrelated_focus")assert.ok(progress.some(msg=>msg.includes("SEARCH_REPLACED")));
+    if(scenario==="header_failure")assert.ok(progress.some(msg=>msg.includes("GROUP_INFO_CLICK")));
     await ui.close();
     assert.equal(closed,true);
+  }
+});
+
+test("new group welcome card opens its own invite control only after approval and never clicks the title",async()=>{
+  for(const scenario of ["approved","icon_label","denied","changed"]){
+    let stage="welcome",activeName=groupName,approved=false;
+    const actions=[];
+    class Locator{
+      constructor(kind){this.kind=kind;}
+      filter(){return this;}
+      and(other){assert.equal(other.kind,"cardButtons");return this;}
+      locator(selector){
+        if(this.kind==="welcomeHeading"){
+          assert.match(selector,/Members can add people/);
+          return new Locator("card");
+        }
+        if(this.kind==="card"&&selector.startsWith("button"))return new Locator("cardButtons");
+        if(this.kind==="directLabel"&&selector.startsWith("xpath=ancestor-or-self"))return new Locator("directInvite");
+        if(this.kind==="invitePanel"&&selector.startsWith("a["))return new Locator("inviteAnchor");
+        throw Error("Unexpected unscoped selector");
+      }
+      getByText(value){
+        if(this.kind==="header")return new Locator(value===activeName?"active":"missing");
+        if(this.kind==="main")return new Locator(value==="You created this group"?"welcomeHeading":"missing");
+        if(this.kind==="card")return new Locator(value==="Members can add people or invite them using a link."?"explanation":value==="Invite to group via link"?"directLabel":"missing");
+        if(this.kind==="invitePanel")return new Locator(value==="Copy link"?"copy":"inviteHeading");
+        throw Error("Unexpected text selector");
+      }
+      getByRole(role,options){
+        assert.equal(this.kind,"card");assert.equal(role,"button");
+        assert.equal(options.name,"Invite to group via link");assert.equal(options.exact,true);
+        return new Locator(scenario==="icon_label"?"missing":"directInvite");
+      }
+      async count(){
+        return Number(this.kind==="active"||
+          ["welcomeHeading","card","explanation","directInvite","directLabel"].includes(this.kind)&&stage==="welcome"||
+          ["copy","inviteHeading","invitePanel","inviteAnchor"].includes(this.kind)&&stage==="invite");
+      }
+      async isVisible(){return (await this.count())===1;}
+      async boundingBox(){return {width:400,height:430};}
+      async click(){
+        assert.equal(this.kind,"directInvite");
+        assert.equal(approved,true);actions.push("openInvite");stage="invite";
+      }
+      async getAttribute(attr){
+        assert.equal(this.kind,"inviteAnchor");assert.equal(attr,"href");
+        actions.push("readInvite");return link;
+      }
+    }
+    const page={
+      url:()=>"https://web.whatsapp.com/",isClosed:()=>false,
+      locator:sel=>new Locator(sel==="#main header"?"header":sel==="#main"?"main":sel.startsWith("dialog")?"invitePanel":"missing"),
+      getByText:tex=>new Locator(tex==="Group info"?"missing":tex==="Copy link"?"copy":"inviteHeading")
+    };
+    const ui=createManagementUI({},()=>({open:async()=>{},page:()=>page,dismissReleaseNotes:async()=>{},close:async()=>{}}));
+    const r=await runManagement({action:INVITE,groupName,ui,requestApproval:async req=>{
+      assert.equal(req.arguments.action,"view_group_invite_link");
+      assert.deepEqual(actions,[]);
+      if(scenario==="changed")activeName="Different group";
+      approved=scenario!=="denied";return approved;
+    }});
+    const success=["approved","icon_label"].includes(scenario);
+    assert.equal(r.status,success?"completed":scenario==="denied"?"denied":"tool_error");
+    assert.deepEqual(actions,success?["openInvite","readInvite"]:[]);
+    if(success)assert.ok(r.message.includes(link));
   }
 });
