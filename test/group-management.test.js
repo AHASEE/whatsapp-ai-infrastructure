@@ -164,7 +164,8 @@ test("browser adapter confines invite read to matching group info and scoped inv
 
 test("browser adapter searches the exact group, auto-opens unique match and Group info; ambiguous results never clicked",async t=>{
   for(const scenario of ["unique","duplicate","changed_search","header_failure","already_open",
-    "rerender","nbsp","keyboard_retry","keyboard_ignored","cleared_after_match"]) {
+    "rerender","label_removed","focused_replacement","unrelated_focus","nbsp",
+    "keyboard_retry","keyboard_ignored","cleared_after_match"]) {
     const name='Agent "Test" Group';
     let stage=scenario==="already_open"?"chat":"home",query="",closed=false;
     const events=[],progress=[];
@@ -195,12 +196,30 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
       async count(){
         if(this.kind==="match"&&stage==="results")return scenario==="duplicate"?2:1;
         if(this.kind==="search"&&scenario==="rerender"&&this.generation!==generation)return 0;
+        if(this.kind==="search"&&stage==="results"&&["label_removed","focused_replacement","unrelated_focus"].includes(scenario))return 0;
+        if(this.kind==="focused")return Number(stage==="results"&&["focused_replacement","unrelated_focus"].includes(scenario));
         return Number(this.kind==="search"&&["home","results"].includes(stage)||
           this.kind==="active"&&["chat","info"].includes(stage)||
           ["heading","infoPanel","inviteControl"].includes(this.kind)&&stage==="info");
       }
       async isVisible(){return (await this.count())>0;}
-      async boundingBox(){return {width:420,height:600};}
+      async boundingBox(){
+        if(this.kind==="search"||this.kind==="focused")
+          return {x:65,y:this.kind==="focused"&&scenario==="unrelated_focus"?300:95,width:380,height:40};
+        return {width:420,height:600};
+      }
+      async elementHandle(){
+        assert.equal(this.kind,"search");
+        const locator=this;
+        return {
+          fill:async text=>locator.fill(text),
+          evaluate:async()=>{
+            if(["rerender","focused_replacement","unrelated_focus"].includes(scenario)&&stage==="results")return null;
+            return locator.evaluate();
+          },
+          dispose:async()=>{}
+        };
+      }
       async fill(text){
         assert.equal(this.kind,"search");assert.equal(text,name);
         events.push("fillExactSearch");
@@ -215,7 +234,8 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
         if(scenario==="keyboard_retry")query=text;
       }
       async evaluate(){
-        assert.equal(this.kind,"search");
+        assert.ok(["search","focused"].includes(this.kind));
+        assert.ok(!(scenario==="unrelated_focus"&&this.kind==="focused"),"Never read a different focused field");
         if(scenario==="cleared_after_match"&&++reads>2)query="";
         if(scenario==="nbsp")return query.replace(/ /g,"\u00a0");
         return query;
@@ -232,7 +252,8 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
     }
     const page={
       url:()=>"https://web.whatsapp.com/",isClosed:()=>closed,
-      locator:sel=>new Locator(sel==="#main header"?"header":sel==="#side"?"side":sel==="#pane-side"?"pane":"missing"),
+      locator:sel=>new Locator(sel==="#main header"?"header":sel==="#side"?"side":sel==="#pane-side"?"pane":sel.startsWith("#side :is(")?"focused":"missing"),
+      getByRole:()=>new Locator("search"),
       getByText:text=>new Locator(text==="Group info"?"heading":"missing")
     };
     const ui=createManagementUI({},()=>({open:async()=>{},page:()=>page,dismissReleaseNotes:async()=>{},close:async()=>{closed=true;}}));
@@ -242,7 +263,8 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
       if(msg.startsWith("Automatic group navigation paused")) stage="info"; // user resolves it
     });
     assert.equal(info.inviteAvailable,true,scenario);
-    if(["unique","rerender","nbsp"].includes(scenario))assert.deepEqual(events,["fillExactSearch","match","active"]);
+    if(["unique","rerender","label_removed","focused_replacement","nbsp"].includes(scenario))assert.deepEqual(events,["fillExactSearch","match","active"]);
+    if(scenario==="unrelated_focus")assert.deepEqual(events,["fillExactSearch"]);
     if(scenario==="keyboard_retry")assert.deepEqual(events,["fillExactSearch","keyboardRetry","match","active"]);
     if(scenario==="keyboard_ignored")assert.deepEqual(events,["fillExactSearch","keyboardRetry"]);
     if(scenario==="cleared_after_match")assert.deepEqual(events,["fillExactSearch"]);
@@ -250,9 +272,10 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
     if(scenario==="duplicate"||scenario==="changed_search")assert.deepEqual(events,["fillExactSearch"]);
     if(scenario==="header_failure")assert.deepEqual(events,["fillExactSearch","match","active"]);
     assert.equal(progress.some(msg=>msg.startsWith("Automatic group navigation paused")),
-      ["duplicate","changed_search","header_failure","keyboard_ignored","cleared_after_match"].includes(scenario));
+      ["duplicate","changed_search","header_failure","keyboard_ignored","cleared_after_match","unrelated_focus"].includes(scenario));
     if(scenario==="duplicate")assert.ok(progress.some(msg=>msg.includes("SEARCH_AMBIGUOUS")));
     if(["keyboard_ignored","cleared_after_match"].includes(scenario))assert.ok(progress.some(msg=>msg.includes("SEARCH_EMPTY")));
+    if(scenario==="unrelated_focus")assert.ok(progress.some(msg=>msg.includes("SEARCH_REPLACED")));
     await ui.close();
     assert.equal(closed,true);
   }

@@ -97,7 +97,7 @@ async function oneVisible(locator) {
 }
 function createManagementUI(options, sessionFactory=createManagementSession) {
   const session = sessionFactory(options);
-  let page;
+  let page,searchAnchor=null,searchBounds=null;
   const activeHeader = name => page.locator("#main header").getByText(name,{exact:true}).filter({visible:true});
   const infoHeading = () => page.getByText("Group info",{exact:true}).filter({visible:true});
   async function inviteControl() {
@@ -159,18 +159,47 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
     // string selector. groupArgs rejects control characters.
     return page.locator("#pane-side").locator('span[title=' + JSON.stringify(name) + ']').filter({visible:true});
   }
+  // Read only an actual, connected, visible text editor. Keep this function
+  // self-contained because Playwright executes it inside the browser.
+  function editorValue(el) {
+    if(!el.isConnected || !el.getClientRects().length) return null;
+    const style=el.ownerDocument.defaultView.getComputedStyle(el);
+    if(style.visibility!=="visible" || style.display==="none") return null;
+    if(el.tagName==="INPUT" && /^(?:text|search)$/i.test(el.type)) return el.value;
+    if(el.isContentEditable) return el.innerText??el.textContent;
+    return null;
+  }
+  async function recoverFocusedSearch() {
+    // Only after a known search field was filled: WhatsApp can remove
+    // both its accessible label and the old data-tab attribute. A newly
+    // focused editor in the same main-sidebar search location may be
+    // identified without reading other editors or clicking coordinates.
+    if(!searchBounds)return null;
+    const focused=page.locator('#side :is(input:not([type]), input[type="text"], input[type="search"], [contenteditable="true"]):focus:not(#pane-side *)').filter({visible:true});
+    if(!await oneVisible(focused))return null;
+    const box=await focused.boundingBox({timeout:1000}).catch(()=>null);
+    if(!box || Math.abs(box.x-searchBounds.x)>35 || Math.abs(box.y-searchBounds.y)>25 ||
+      Math.abs(box.height-searchBounds.height)>25)return null;
+    return focused;
+  }
   async function searchState(name,signal) {
     checkOrigin(signal);
-    // WhatsApp may replace the editor or change its accessible name after
-    // input. Resolve the current main search field each time, not the old
-    // locator. Never read chat results or other editors to infer the query.
-    const search=await findSearch();
-    if (!search || !await oneVisible(search)) return {kind:"missing"};
-    let value;
-    try {
-      value=await search.evaluate(el=>typeof el.value==="string"?el.value:(el.innerText??el.textContent),undefined,{timeout:1000});
-    } catch {
-      return {kind:"missing"};
+    // An ElementHandle keeps the identity of the actual editor even when
+    // WhatsApp removes its accessible name after the first keystroke.
+    // If it was detached, rediscover a named or verified focused editor.
+    let search=null, value=null;
+    if(searchAnchor){
+      value=await searchAnchor.evaluate(editorValue).catch(()=>null);
+    }
+    if(typeof value!=="string"){
+      search=await findSearch() || await recoverFocusedSearch();
+      if(!search || !await oneVisible(search))return {kind:"missing"};
+      value=await search.evaluate(editorValue,undefined,{timeout:1000}).catch(()=>null);
+    }else if(value===""){
+      // The keyboard retry needs a fresh, recognized locator rather than
+      // interacting with the stored handle or guessing a control.
+      search=await findSearch() || await recoverFocusedSearch();
+      if(search)value=await search.evaluate(editorValue,undefined,{timeout:1000}).catch(()=>null);
     }
     if (typeof value!=="string") return {kind:"missing"};
     // Contenteditable can represent ordinary typed spaces as NBSPs.
@@ -208,45 +237,55 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
       if (!search) throw new ManagementError("SEARCH_FIELD");
       onProgress("Entering the exact group name in the main WhatsApp chat search.");
       checkOrigin(signal);
-      await search.fill(name,{timeout:4000});
-      const settled=await settleSearch(name,signal);
-      if(settled.kind==="empty"){
-        // Some contenteditable search implementations ignore synthetic
-        // fill input. Retry once using real keyboard events, only if the
-        // fresh main search field is still uniquely visible and empty.
-        const fresh=await searchState(name,signal);
-        if(fresh.kind!=="empty") throw new ManagementError("SEARCH_CHANGED");
-        onProgress("WhatsApp did not retain the search text. Retrying once with keyboard input.");
-        checkOrigin(signal);
-        await fresh.search.pressSequentially(name,{delay:40,timeout:10000});
-        const retry=await settleSearch(name,signal);
-        if(retry.kind!=="exact") throw new ManagementError("SEARCH_EMPTY");
-      }
-      const match=exactResult(name);
-      // Wait for the results to settle. A changing/duplicate result must
-      // never be resolved with first(), Enter, fuzzy matching or force-click.
-      let stable=0,unconfirmedSince=null;
-      await waitFor(async()=>{
-        const state=await searchState(name,signal);
-        if(state.kind==="different") throw new ManagementError("SEARCH_CHANGED");
-        if(state.kind!=="exact"){
-          stable=0;
-          unconfirmedSince??=Date.now();
-          if(Date.now()-unconfirmedSince>=2000) throw new ManagementError(state.kind==="missing"?"SEARCH_REPLACED":"SEARCH_EMPTY");
-          return false;
+      searchBounds=await search.boundingBox({timeout:2000}).catch(()=>null);
+      searchAnchor=await search.elementHandle({timeout:2000});
+      try {
+        // Use the pinned editor for the initial fill too, so a selector
+        // that loses its name mid-action cannot retarget another field.
+        await searchAnchor.fill(name,{timeout:4000});
+        const settled=await settleSearch(name,signal);
+        if(settled.kind==="empty"){
+          // Some contenteditable search implementations ignore synthetic
+          // fill input. Retry once using real keyboard events, only if the
+          // fresh main search field is still uniquely visible and empty.
+          const fresh=await searchState(name,signal);
+          if(fresh.kind!=="empty" || !fresh.search) throw new ManagementError("SEARCH_CHANGED");
+          onProgress("WhatsApp did not retain the search text. Retrying once with keyboard input.");
+          checkOrigin(signal);
+          await fresh.search.pressSequentially(name,{delay:40,timeout:10000});
+          const retry=await settleSearch(name,signal);
+          if(retry.kind!=="exact") throw new ManagementError("SEARCH_EMPTY");
         }
-        unconfirmedSince=null;
-        const count=await match.count();
-        if (count>1) throw new ManagementError("SEARCH_AMBIGUOUS");
-        stable=count===1&&await match.isVisible()?stable+1:0;
-        return stable>=3;
-      },signal,"SEARCH_RESULTS",15000);
-      checkOrigin(signal);
-      if ((await searchState(name,signal)).kind!=="exact") throw new ManagementError("SEARCH_CHANGED");
-      if (!await oneVisible(match)) throw new ManagementError("SEARCH_AMBIGUOUS");
-      onProgress("Opening the uniquely matched existing chat.");
-      await match.click({timeout:4000});
-      await waitFor(()=>oneVisible(activeHeader(name)),signal,"GROUP_HEADER",15000);
+        const match=exactResult(name);
+        // Wait for the results to settle. A changing/duplicate result must
+        // never be resolved with first(), Enter, fuzzy matching or force-click.
+        let stable=0,unconfirmedSince=null;
+        await waitFor(async()=>{
+          const state=await searchState(name,signal);
+          if(state.kind==="different") throw new ManagementError("SEARCH_CHANGED");
+          if(state.kind!=="exact"){
+            stable=0;
+            unconfirmedSince??=Date.now();
+            if(Date.now()-unconfirmedSince>=2000) throw new ManagementError(state.kind==="missing"?"SEARCH_REPLACED":"SEARCH_EMPTY");
+            return false;
+          }
+          unconfirmedSince=null;
+          const count=await match.count();
+          if (count>1) throw new ManagementError("SEARCH_AMBIGUOUS");
+          stable=count===1&&await match.isVisible()?stable+1:0;
+          return stable>=3;
+        },signal,"SEARCH_RESULTS",15000);
+        checkOrigin(signal);
+        if ((await searchState(name,signal)).kind!=="exact") throw new ManagementError("SEARCH_CHANGED");
+        if (!await oneVisible(match)) throw new ManagementError("SEARCH_AMBIGUOUS");
+        onProgress("Opening the uniquely matched existing chat.");
+        await match.click({timeout:4000});
+        await waitFor(()=>oneVisible(activeHeader(name)),signal,"GROUP_HEADER",15000);
+      }finally{
+        await searchAnchor.dispose().catch(()=>{});
+        searchAnchor=null;
+        searchBounds=null;
+      }
     }
     await sameGroup(name,signal);
     if (!await oneVisible(infoHeading())) {
