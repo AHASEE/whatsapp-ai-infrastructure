@@ -209,9 +209,42 @@ link into prompts, screenshots shared with others, or source code. The
 result is terminal, not sent to the model, and not persisted in task history.
 It is retained in the current local dashboard result until the next task
 or dashboard restart. Opening an invite screen can expose or generate a
-link, so the extra approval is intentional. No reset, distribution, automatic
-member addition, group description edits or other settings changes are
-implemented in this increment. Live WhatsApp UI testing is still required.
+link, so the extra approval is intentional. No reset, distribution or automatic
+member addition is implemented.
+
+## Phase 3B: approved group description update
+
+Description edits are separately disabled by default. To enable this tool,
+set both values in the existing assistant `.env` and restart the dashboard:
+
+```dotenv
+AGENT_ENABLE_WHATSAPP_MANAGEMENT=true
+AGENT_ENABLE_WHATSAPP_GROUP_DESCRIPTION=true
+```
+
+Use a test group you own and an exact, short, non-sensitive description:
+
+```
+Update the description of my existing WhatsApp group "BTK Group" to "Bahria Town Karachi property listings and updates."
+```
+
+1. Approve the initial navigation and draft preparation. The agent opens
+   the exact group and its Group info, then locates the description editor.
+   If the live layout is not recognized, open **Group info > Add/Edit group
+   description** yourself when instructed. Do not type or click Save.
+2. Review the unsaved description and exact group. Approve the separate
+   `save_group_description` action only if both are correct.
+3. The agent checks the draft again and clicks its scoped Save control once,
+   then waits for the editor to close and reopens it to confirm the stored
+   description. A failed verification is reported as `unverified` and is
+   never retried automatically. An already-matching description is not saved again.
+
+The MVP supports a single line of 1–256 characters without links, phone
+numbers, contact details, or credentials. Existing description text is
+compared locally, not returned to the provider or task history. Group name,
+permissions, membership changes and message sending remain disabled.
+The live description editor has not yet been validated on WhatsApp Web;
+the adapter intentionally stops if the control or editor is ambiguous.
 
 ## Tool registry
 
@@ -222,6 +255,7 @@ implemented in this increment. Live WhatsApp UI testing is still required.
 | create_whatsapp_group (opt-in) | Interactive group creation; user selects consenting participants | Twice |
 | inspect_whatsapp_group (opt-in) | Exact selected group and invite control availability | Yes |
 | get_whatsapp_group_invite_link (opt-in) | Local-only invite URL for an authorized existing group; no reset or send | Twice |
+| update_whatsapp_group_description (separate opt-in) | Exact authorized replacement description; save once and verify | Twice |
 | read_source | Bounded allowlisted source excerpt sent to AI provider | Yes |
 | recent_task_history | Recent status, tool names and timestamps only | No |
 | save_group_invitation_draft | Local opt-in invitation draft; no send or group creation | Yes |
@@ -242,7 +276,8 @@ expire after two minutes and cannot be replayed.
 
 - By default the agent is limited to planning and local workflows. With
   explicit opt-in it can open the interactive group wizard and group info
-  or authorized invite-link screen described above.
+  or authorized invite-link screen described above; a separate opt-in enables
+  the single, approved description edit workflow.
   It never automatically selects or extracts contacts, reads private group
   messages, bulk-adds members, sends messages, invokes arbitrary shell
   commands, edits source files or publishes listings.

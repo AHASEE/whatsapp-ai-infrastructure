@@ -2,6 +2,7 @@
 
 const { setTimeout: delay } = require("node:timers/promises");
 const { groupArgs, createManagementSession } = require("./whatsapp-group");
+const { DESCRIPTION,descriptionArgs,runDescriptionUpdate,createDescriptionControls } = require("./whatsapp-description");
 
 const INSPECT = "inspect_whatsapp_group";
 const INVITE = "get_whatsapp_group_invite_link";
@@ -42,7 +43,8 @@ function normalizeInvite(value) {
   return value.trim().split("?")[0];
 }
 
-async function runManagement({ action, groupName, ui, signal, requestApproval, onProgress=()=>{} }) {
+async function runManagement({ action, groupName, description, ui, signal, requestApproval, onProgress=()=>{} }) {
+  if(action===DESCRIPTION)return runDescriptionUpdate({groupName,description,ui,signal,requestApproval,onProgress});
   let stage = "OPEN";
   try {
     checkAbort(signal);
@@ -272,6 +274,37 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
     }
     return false;
   }
+  async function clickDescriptionHeader(name,title,control,signal){
+    // Try the semantic title control first, without dispatching a click.
+    // If WhatsApp's title span is pointer-events:none, the exact title's
+    // own hit-tested location on its enclosing header can be used instead.
+    let actionable=false;
+    try{await control.click({trial:true,timeout:1500});actionable=true;}catch{}
+    await sameGroup(name,signal);
+    checkOrigin(signal);
+    if(actionable){
+      await control.click({timeout:6000});
+      return;
+    }
+    const header=page.locator("#main header").filter({visible:true});
+    if(!await oneVisible(header))throw new ManagementError("GROUP_INFO_CONTROL");
+    const position=await title.evaluate(el=>{
+      const h=el.closest("#main header");
+      if(!h||!el.isConnected)return null;
+      const r=el.getBoundingClientRect(),hr=h.getBoundingClientRect();
+      if(!r.width||!r.height||!hr.width||!hr.height)return null;
+      const x=r.left+r.width/2,y=r.top+r.height/2;
+      const hit=el.ownerDocument.elementFromPoint(x,y);
+      // A different sibling, overlay or outside element is not permitted.
+      if(!hit||!h.contains(hit)||!(el.contains(hit)||hit.contains(el)))return null;
+      if(x<=hr.left||x>=hr.right||y<=hr.top||y>=hr.bottom)return null;
+      return {x:x-hr.left-h.clientLeft,y:y-hr.top-h.clientTop};
+    },undefined,{timeout:2000});
+    if(!position)throw new ManagementError("GROUP_INFO_CLICK");
+    await sameGroup(name,signal);
+    checkOrigin(signal);
+    await header.click({position,timeout:6000});
+  }
   async function autoOpenGroup(name,signal,onProgress,action) {
     // First wait for login, an already-open intended chat, or the exact
     // main search field. QR login remains a user action if required.
@@ -360,7 +393,8 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
       onProgress("Opening Group info for the matched group.");
       try{
         await sameGroup(name,signal);
-        await control.click({timeout:6000});
+        if(action===DESCRIPTION)await clickDescriptionHeader(name,title,control,signal);
+        else await control.click({timeout:6000});
       }catch{
         // A click may already have opened the panel before the element
         // detached; do not blindly click a second time.
@@ -408,7 +442,7 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
         // intended group/card was actually opened.
         if(await oneVisible(activeHeader(name)) && await confirmGroupContext(name,signal,action)){
           await checkGroup(name,signal);
-          return {inviteAvailable:!!(await (groupContext==="welcome"?welcomeInviteControl():inviteControl()))};
+          return {inviteAvailable:action===DESCRIPTION?false:!!(await (groupContext==="welcome"?welcomeInviteControl():inviteControl()))};
         }
         const code=error instanceof ManagementError&&Object.hasOwn(DIAGNOSTICS,error.code)?error.code:"GROUP_SELECTION";
         onProgress("Automatic group navigation paused ["+code+"]. "+DIAGNOSTICS[code]+
@@ -420,7 +454,7 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
         },signal,"GROUP_SELECTION");
       }
       await checkGroup(name,signal);
-      return {inviteAvailable:!!(await (groupContext==="welcome"?welcomeInviteControl():inviteControl()))};
+      return {inviteAvailable:action===DESCRIPTION?false:!!(await (groupContext==="welcome"?welcomeInviteControl():inviteControl()))};
     },
     checkGroup,
     async openInvite(name,signal) {
@@ -460,6 +494,7 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
       await sameGroup(name,signal);
       return url;
     },
+    ...createDescriptionControls({getPage:()=>page,sameGroup,checkGroup,checkOrigin,infoHeading,oneVisible}),
     async close() { await session.close(); }
   };
 }
@@ -468,7 +503,7 @@ function createManagementRunner({whatsappRoot,profileDir,uiFactory=createManagem
   return (action,args,host) => runManagement({action,...args,...host,ui:uiFactory({whatsappRoot,profileDir})});
 }
 
-function addManagementTools(registry,runner) {
+function addManagementTools(registry,runner,enableGroupDescription=false) {
   if(typeof runner!=="function") return;
   for(const [name,description,approvalMessage] of [
     [INSPECT,"Find an existing WhatsApp group by the exact user-requested name, open a unique match and verify Group info. Report whether the invite control is visible, without reading members, contacts, descriptions or messages.",
@@ -480,6 +515,16 @@ function addManagementTools(registry,runner) {
       description, schema:{groupName:"exact user-requested existing group name, 1–80 characters; no contact details"},
       requiresApproval:true,approvalMessage,validate:groupArgs,terminal:true,
       execute:(args,host)=>runner(name,args,host)
+    };
+  }
+  if(enableGroupDescription===true){
+    registry[DESCRIPTION]={
+      description:"Replace only the plain-text description of an exact existing WhatsApp group the user is authorized to edit. Use only the explicit replacement text provided by the user; open the local editor, prepare an unsaved draft, request a second approval, save at most once and independently check the stored value. Terminal result. Never alter name, permissions or membership.",
+      schema:{groupName:"exact existing group name, 1–80 characters",description:"explicit user-provided single-line plain text, 1–256 characters; no links, contact details or credentials"},
+      requiresApproval:true,
+      approvalMessage:"Open the exact group in WhatsApp and prepare the requested description as an unsaved draft. A separate final approval is required before clicking Save. Approve only for a group you are authorized to edit.",
+      validate:descriptionArgs,terminal:true,
+      execute:(args,host)=>runner(DESCRIPTION,args,host)
     };
   }
 }

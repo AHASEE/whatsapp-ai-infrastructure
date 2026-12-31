@@ -9,6 +9,7 @@ const {executeTask}=require("../src/agent/runtime");
 const {createStore}=require("../src/agent/store");
 const {createRegistry}=require("../src/agent/tools");
 const {INSPECT,INVITE,normalizeInvite,runManagement,createManagementRunner,createManagementUI}=require("../src/agent/whatsapp-management");
+const {DESCRIPTION}=require("../src/agent/whatsapp-description");
 
 const groupName="Agent Test 03", link="https://chat.whatsapp.com/FixtureOnlyInviteToken123";
 function setup(t,overrides={},enabled=true) {
@@ -165,7 +166,7 @@ test("browser adapter confines invite read to matching group info and scoped inv
 test("browser adapter searches the exact group, auto-opens unique match and Group info; ambiguous results never clicked",async t=>{
   for(const scenario of ["unique","duplicate","changed_search","header_failure","header_button","already_open",
     "rerender","label_removed","focused_replacement","unrelated_focus","nbsp",
-    "keyboard_retry","keyboard_ignored","cleared_after_match"]) {
+    "keyboard_retry","keyboard_ignored","cleared_after_match","description_header","description_header_blocked"]) {
     const name='Agent "Test" Group';
     let stage=scenario==="already_open"?"chat":"home",query="",closed=false;
     const events=[],progress=[];
@@ -202,7 +203,8 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
         if(this.kind==="search"&&scenario==="rerender"&&this.generation!==generation)return 0;
         if(this.kind==="search"&&stage==="results"&&["label_removed","focused_replacement","unrelated_focus"].includes(scenario))return 0;
         if(this.kind==="focused")return Number(stage==="results"&&["focused_replacement","unrelated_focus"].includes(scenario));
-        return Number(this.kind==="titleButton"&&scenario==="header_button"&&stage==="chat"||
+        return Number(this.kind==="header"&&scenario.startsWith("description_header")&&stage==="chat"||
+          this.kind==="titleButton"&&scenario==="header_button"&&stage==="chat"||
           this.kind==="search"&&["home","results"].includes(stage)||
           this.kind==="active"&&["chat","info"].includes(stage)||
           ["heading","infoPanel","inviteControl"].includes(this.kind)&&stage==="info");
@@ -238,20 +240,29 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
         events.push("keyboardRetry");
         if(scenario==="keyboard_retry")query=text;
       }
-      async evaluate(){
+      async evaluate(fn){
+        if(this.kind==="active"&&scenario.startsWith("description_header")){
+          const header={clientLeft:0,clientTop:0,getBoundingClientRect:()=>({left:400,top:50,right:1000,bottom:100,width:600,height:50}),contains:x=>x===title||x===header};
+          const title={isConnected:true,closest:()=>header,getBoundingClientRect:()=>({left:450,top:60,width:100,height:20}),contains:x=>x===title,
+            ownerDocument:{elementFromPoint:()=>scenario==="description_header"?header:{contains:()=>false}}};
+          return fn(title);
+        }
         assert.ok(["search","focused"].includes(this.kind));
         assert.ok(!(scenario==="unrelated_focus"&&this.kind==="focused"),"Never read a different focused field");
         if(scenario==="cleared_after_match"&&++reads>2)query="";
         if(scenario==="nbsp")return query.replace(/ /g,"\u00a0");
         return query;
       }
-      async click(){
+      async click(options={}){
+        if(options.trial){assert.equal(this.kind,"active");throw Error("Title span has pointer-events:none");}
         events.push(this.kind);
         if(this.kind==="match"){
           assert.notEqual(scenario,"duplicate");assert.equal(query,name);stage="chat";
         }else if(this.kind==="active"||this.kind==="titleButton"){
           if(scenario==="header_failure")throw new Error("mock header click blocked");
           stage="info";
+        }else if(this.kind==="header"){
+          assert.equal(scenario,"description_header");assert.deepEqual(options.position,{x:100,y:20});stage="info";
         }else throw new Error("Unexpected click");
       }
     }
@@ -266,8 +277,8 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
     const info=await ui.waitForGroup(name,undefined,msg=>{
       progress.push(msg);
       if(msg.startsWith("Automatic group navigation paused")) stage="info"; // user resolves it
-    });
-    assert.equal(info.inviteAvailable,true,scenario);
+    },scenario.startsWith("description_header")?DESCRIPTION:INSPECT);
+    assert.equal(info.inviteAvailable,!scenario.startsWith("description_header"),scenario);
     if(["unique","rerender","label_removed","focused_replacement","nbsp"].includes(scenario))assert.deepEqual(events,["fillExactSearch","match","active"]);
     if(scenario==="unrelated_focus")assert.deepEqual(events,["fillExactSearch"]);
     if(scenario==="keyboard_retry")assert.deepEqual(events,["fillExactSearch","keyboardRetry","match","active"]);
@@ -277,8 +288,10 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
     if(scenario==="duplicate"||scenario==="changed_search")assert.deepEqual(events,["fillExactSearch"]);
     if(scenario==="header_failure")assert.deepEqual(events,["fillExactSearch","match","active"]);
     if(scenario==="header_button")assert.deepEqual(events,["fillExactSearch","match","titleButton"]);
+    if(scenario==="description_header")assert.deepEqual(events,["fillExactSearch","match","header"]);
+    if(scenario==="description_header_blocked")assert.deepEqual(events,["fillExactSearch","match"]);
     assert.equal(progress.some(msg=>msg.startsWith("Automatic group navigation paused")),
-      ["duplicate","changed_search","header_failure","keyboard_ignored","cleared_after_match","unrelated_focus"].includes(scenario));
+      ["duplicate","changed_search","header_failure","keyboard_ignored","cleared_after_match","unrelated_focus","description_header_blocked"].includes(scenario));
     if(scenario==="duplicate")assert.ok(progress.some(msg=>msg.includes("SEARCH_AMBIGUOUS")));
     if(["keyboard_ignored","cleared_after_match"].includes(scenario))assert.ok(progress.some(msg=>msg.includes("SEARCH_EMPTY")));
     if(scenario==="unrelated_focus")assert.ok(progress.some(msg=>msg.includes("SEARCH_REPLACED")));
