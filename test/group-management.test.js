@@ -289,41 +289,41 @@ test("browser adapter searches the exact group, auto-opens unique match and Grou
 });
 
 test("new group welcome card opens its own invite control only after approval and never clicks the title",async()=>{
-  for(const scenario of ["approved","icon_label","denied","changed"]){
+  for(const scenario of ["approved","nested_labels","explanation_only","delayed_card","denied","changed","duplicate_after_approval","disabled_after_approval"]){
     let stage="welcome",activeName=groupName,approved=false;
     const actions=[];
+    let markersRead=0;
     class Locator{
       constructor(kind){this.kind=kind;}
       filter(){return this;}
-      and(other){assert.equal(other.kind,"cardButtons");return this;}
       locator(selector){
-        if(this.kind==="welcomeHeading"){
-          assert.match(selector,/Members can add people/);
-          return new Locator("card");
+        if(this.kind==="main"){
+          // The actual native button contains duplicate nested spans and
+          // the user-supplied ic-link icon; select the outer button once.
+          assert.match(selector,/\.\/\/button\[@type="button" and @aria-disabled="false" and not\(@disabled\)/);
+          assert.match(selector,/span\[normalize-space\(\.\)="Invite to group via link"\]/);
+          assert.match(selector,/local-name\(\)="svg".*local-name\(\)="title".*="ic-link"/);
+          return new Locator("directInvite");
         }
-        if(this.kind==="card"&&selector.startsWith("button"))return new Locator("cardButtons");
-        if(this.kind==="directLabel"&&selector.startsWith("xpath=ancestor-or-self"))return new Locator("directInvite");
         if(this.kind==="invitePanel"&&selector.startsWith("a["))return new Locator("inviteAnchor");
         throw Error("Unexpected unscoped selector");
       }
       getByText(value){
         if(this.kind==="header")return new Locator(value===activeName?"active":"missing");
-        if(this.kind==="main")return new Locator(value==="You created this group"?"welcomeHeading":"missing");
-        if(this.kind==="card")return new Locator(value==="Members can add people or invite them using a link."?"explanation":value==="Invite to group via link"?"directLabel":"missing");
+        if(this.kind==="main")return new Locator(value==="You created this group"?"welcomeHeading":value==="Members can add people or invite them using a link."?"explanation":"missing");
         if(this.kind==="invitePanel")return new Locator(value==="Copy link"?"copy":"inviteHeading");
         throw Error("Unexpected text selector");
       }
-      getByRole(role,options){
-        assert.equal(this.kind,"card");assert.equal(role,"button");
-        assert.equal(options.name,"Invite to group via link");assert.equal(options.exact,true);
-        return new Locator(scenario==="icon_label"?"missing":"directInvite");
-      }
       async count(){
+        if(this.kind==="welcomeHeading"&&scenario==="explanation_only")return 0;
+        if(["welcomeHeading","explanation"].includes(this.kind)&&scenario==="delayed_card"&&markersRead++<4)return 0;
+        if(this.kind==="directInvite"&&scenario==="duplicate_after_approval"&&approved)return 2;
         return Number(this.kind==="active"||
-          ["welcomeHeading","card","explanation","directInvite","directLabel"].includes(this.kind)&&stage==="welcome"||
+          ["welcomeHeading","explanation","directInvite"].includes(this.kind)&&stage==="welcome"||
           ["copy","inviteHeading","invitePanel","inviteAnchor"].includes(this.kind)&&stage==="invite");
       }
       async isVisible(){return (await this.count())===1;}
+      async isEnabled(){assert.equal(this.kind,"directInvite");return !(scenario==="disabled_after_approval"&&approved);}
       async boundingBox(){return {width:400,height:430};}
       async click(){
         assert.equal(this.kind,"directInvite");
@@ -346,7 +346,7 @@ test("new group welcome card opens its own invite control only after approval an
       if(scenario==="changed")activeName="Different group";
       approved=scenario!=="denied";return approved;
     }});
-    const success=["approved","icon_label"].includes(scenario);
+    const success=["approved","nested_labels","explanation_only","delayed_card"].includes(scenario);
     assert.equal(r.status,success?"completed":scenario==="denied"?"denied":"tool_error");
     assert.deepEqual(actions,success?["openInvite","readInvite"]:[]);
     if(success)assert.ok(r.message.includes(link));

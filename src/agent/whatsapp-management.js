@@ -100,7 +100,7 @@ async function oneVisible(locator) {
 }
 function createManagementUI(options, sessionFactory=createManagementSession) {
   const session = sessionFactory(options);
-  let page,searchAnchor=null,searchBounds=null,groupContext="info";
+  let page,searchAnchor=null,searchBounds=null,groupContext="info",welcomeCheck="NOT_CHECKED";
   const activeHeader = name => page.locator("#main header").getByText(name,{exact:true}).filter({visible:true});
   const infoHeading = () => page.getByText("Group info",{exact:true}).filter({visible:true});
   async function welcomeInviteControl() {
@@ -109,22 +109,29 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
     // matching message, arbitrary link or a button in another chat.
     const main=page.locator("#main");
     const heading=main.getByText("You created this group",{exact:true}).filter({visible:true});
-    if(!await oneVisible(heading))return null;
-    const card=heading.locator('xpath=ancestor::*[self::div or self::section][.//*[normalize-space(.)="Members can add people or invite them using a link."] and .//*[normalize-space(.)="Invite to group via link"]][1]').filter({visible:true});
-    if(!await oneVisible(card))return null;
-    const box=await card.boundingBox({timeout:1000}).catch(()=>null);
-    if(!box || box.width>900 || box.height>1000)return null;
-    const explanation=card.getByText("Members can add people or invite them using a link.",{exact:true}).filter({visible:true});
-    if(!await oneVisible(explanation))return null;
-    const control=card.getByRole("button",{name:"Invite to group via link",exact:true}).filter({visible:true});
-    if(await control.count())return await oneVisible(control)?control:null;
-    // Icon labels may augment the button's accessible name. Require its
-    // exact visible text and a semantic button within this same card.
-    const label=card.getByText("Invite to group via link",{exact:true}).filter({visible:true});
-    if(!await oneVisible(label))return null;
-    const parent=label.locator('xpath=ancestor-or-self::*[self::button or @role="button"][1]')
-      .and(card.locator('button, [role="button"]')).filter({visible:true});
-    return await oneVisible(parent)?parent:null;
+    const explanation=main.getByText("Members can add people or invite them using a link.",{exact:true}).filter({visible:true});
+    // Verify a welcome-card marker in the active group, but do not
+    // depend on the card's wrapping divs or exact positioning.
+    if(!await oneVisible(heading) && !await oneVisible(explanation)){
+      welcomeCheck="WELCOME_MARKER_NOT_FOUND";
+      return null;
+    }
+    // The user supplied the real native button. Its label is nested in
+    // multiple spans and its SVG title is ic-link. Select the BUTTON
+    // once, not each matching span, and never depend on hashed classes.
+    // local-name() works for SVG elements in their own namespace.
+    const control=main.locator('xpath=.//button[@type="button" and @aria-disabled="false" and not(@disabled) and .//span[normalize-space(.)="Invite to group via link"] and .//*[local-name()="svg"]/*[local-name()="title" and normalize-space(.)="ic-link"]]').filter({visible:true});
+    const count=await control.count();
+    if(count!==1){
+      welcomeCheck=count===0?"WELCOME_BUTTON_NOT_FOUND":"WELCOME_BUTTON_AMBIGUOUS";
+      return null;
+    }
+    if(!await control.isVisible() || !await control.isEnabled({timeout:1000}).catch(()=>false)){
+      welcomeCheck="WELCOME_BUTTON_DISABLED";
+      return null;
+    }
+    welcomeCheck="WELCOME_BUTTON_READY";
+    return control;
   }
   async function inviteControl() {
     const heading=infoHeading();
@@ -327,7 +334,18 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
         searchBounds=null;
       }
     }
-    if (!await confirmGroupContext(name,signal,action)) {
+    let contextReady=await confirmGroupContext(name,signal,action);
+    if(!contextReady && action===INVITE){
+      // The active header can render earlier than the new-group card.
+      // Give the dedicated button a bounded chance to appear before
+      // attempting the alternative Group info navigation.
+      try{
+        contextReady=await waitFor(()=>confirmGroupContext(name,signal,action),signal,"GROUP_INFO",2500);
+      }catch(error){
+        if(!(error instanceof ManagementError && error.code==="GROUP_INFO"))throw error;
+      }
+    }
+    if (!contextReady) {
       const title=activeHeader(name);
       if (!await oneVisible(title)) throw new ManagementError("GROUP_HEADER");
       // The text itself may have pointer-events:none. Prefer its nearest
@@ -381,6 +399,7 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
     },
     async waitForGroup(name,signal,onProgress,action=INSPECT) {
       groupContext="info";
+      welcomeCheck="NOT_CHECKED";
       try {
         await autoOpenGroup(name,signal,onProgress,action);
       } catch(error) {
@@ -393,6 +412,7 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
         }
         const code=error instanceof ManagementError&&Object.hasOwn(DIAGNOSTICS,error.code)?error.code:"GROUP_SELECTION";
         onProgress("Automatic group navigation paused ["+code+"]. "+DIAGNOSTICS[code]+
+          (action===INVITE?" Direct invite check: "+welcomeCheck+".":"")+
           " In WhatsApp, select the intended group yourself and click its name/header to open Group info. Waiting for the exact group.");
         await waitFor(async()=>{
           await session.dismissReleaseNotes(signal,onProgress);
