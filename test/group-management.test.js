@@ -161,3 +161,80 @@ test("browser adapter confines invite read to matching group info and scoped inv
   await ui.close();
   assert.equal(closed,true);
 });
+
+test("browser adapter searches the exact group, auto-opens unique match and Group info; ambiguous results never clicked",async t=>{
+  for(const scenario of ["unique","duplicate","changed_search","header_failure","already_open"]) {
+    const name='Agent "Test" Group';
+    let stage=scenario==="already_open"?"chat":"home",query="",closed=false;
+    const events=[],progress=[];
+    class Locator{
+      constructor(kind){this.kind=kind;}
+      filter(){return this;}
+      or(){return this;}
+      locator(selector){
+        if(this.kind==="side")return new Locator("search");
+        if(this.kind==="pane"){
+          assert.equal(selector,"span[title="+JSON.stringify(name)+"]");
+          return new Locator("match");
+        }
+        if(this.kind==="heading")return new Locator("infoPanel");
+        throw new Error("Unexpected locator");
+      }
+      getByRole(role){
+        assert.equal(this.kind,"side");
+        assert.ok(["textbox","searchbox"].includes(role));
+        return new Locator("search");
+      }
+      getByText(text){
+        if(this.kind==="header")return new Locator(text===name?"active":"missing");
+        if(this.kind==="infoPanel")return new Locator("inviteControl");
+        throw new Error("Unexpected text search");
+      }
+      async count(){
+        if(this.kind==="match"&&stage==="results")return scenario==="duplicate"?2:1;
+        return Number(this.kind==="search"&&["home","results"].includes(stage)||
+          this.kind==="active"&&["chat","info"].includes(stage)||
+          ["heading","infoPanel","inviteControl"].includes(this.kind)&&stage==="info");
+      }
+      async isVisible(){return (await this.count())>0;}
+      async boundingBox(){return {width:420,height:600};}
+      async fill(text){
+        assert.equal(this.kind,"search");assert.equal(text,name);
+        events.push("fillExactSearch");
+        query=scenario==="changed_search"?"different group":text;
+        stage="results";
+      }
+      async evaluate(){assert.equal(this.kind,"search");return query;}
+      async click(){
+        events.push(this.kind);
+        if(this.kind==="match"){
+          assert.notEqual(scenario,"duplicate");assert.equal(query,name);stage="chat";
+        }else if(this.kind==="active"){
+          if(scenario==="header_failure")throw new Error("mock header click blocked");
+          stage="info";
+        }else throw new Error("Unexpected click");
+      }
+    }
+    const page={
+      url:()=>"https://web.whatsapp.com/",isClosed:()=>closed,
+      locator:sel=>new Locator(sel==="#main header"?"header":sel==="#side"?"side":sel==="#pane-side"?"pane":"missing"),
+      getByText:text=>new Locator(text==="Group info"?"heading":"missing")
+    };
+    const ui=createManagementUI({},()=>({open:async()=>{},page:()=>page,dismissReleaseNotes:async()=>{},close:async()=>{closed=true;}}));
+    await ui.open();
+    const info=await ui.waitForGroup(name,undefined,msg=>{
+      progress.push(msg);
+      if(msg.startsWith("Automatic group navigation paused")) stage="info"; // user resolves it
+    });
+    assert.equal(info.inviteAvailable,true,scenario);
+    if(scenario==="unique")assert.deepEqual(events,["fillExactSearch","match","active"]);
+    if(scenario==="already_open")assert.deepEqual(events,["active"]);
+    if(scenario==="duplicate"||scenario==="changed_search")assert.deepEqual(events,["fillExactSearch"]);
+    if(scenario==="header_failure")assert.deepEqual(events,["fillExactSearch","match","active"]);
+    assert.equal(progress.some(msg=>msg.startsWith("Automatic group navigation paused")),
+      ["duplicate","changed_search","header_failure"].includes(scenario));
+    if(scenario==="duplicate")assert.ok(progress.some(msg=>msg.includes("SEARCH_AMBIGUOUS")));
+    await ui.close();
+    assert.equal(closed,true);
+  }
+});

@@ -13,6 +13,12 @@ const INVITE_HEADING = /^(?:Invite link|Invite via link|Invite to group via link
 const DIAGNOSTICS = Object.freeze({
   OPEN: "WhatsApp Web could not be opened. Check Chrome, Playwright and your local profile.",
   GROUP_SELECTION: "The exact group header and Group info panel were not detected. Open your intended group and click its name in WhatsApp.",
+  SEARCH_FIELD: "The main WhatsApp chat search field was not uniquely visible.",
+  SEARCH_RESULTS: "A unique exact search result was not found.",
+  SEARCH_AMBIGUOUS: "Several visible search results match the exact group name.",
+  SEARCH_CHANGED: "The main chat search field changed during the search.",
+  GROUP_HEADER: "The exact group header could not be confirmed after opening the search result.",
+  GROUP_INFO: "Group info did not open or the visible chat is not a group.",
   GROUP_CHANGED: "The active group or its info panel changed. No invite link was read.",
   INVITE_PANEL: "The invite screen was not confirmed. Check that you are authorized to manage this group and that its Invite via link screen is open.",
   INVITE_LINK: "A single valid WhatsApp invite URL could not be confirmed within the invite screen.",
@@ -40,8 +46,8 @@ async function runManagement({ action, groupName, ui, signal, requestApproval, o
     await ui.open(signal);
     checkAbort(signal);
     stage = "GROUP_SELECTION";
-    onProgress("In WhatsApp, manually select the intended existing group named " + groupName +
-      ", then click its name/header to open Group info. Check that it is the correct group. No chat or participant data will be collected.");
+    onProgress("Searching WhatsApp for the exact existing group named " + groupName +
+      " and opening Group info. If navigation is ambiguous, the dashboard will request your help. No chat or participant data will be collected.");
     const info = await ui.waitForGroup(groupName, signal, onProgress);
     checkAbort(signal);
     if (action === INSPECT) {
@@ -125,6 +131,82 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
     await sameGroup(name,signal);
     if (!await oneVisible(infoHeading())) throw new ManagementError("GROUP_CHANGED");
   }
+  const SEARCH_LABEL = /^(?:search|search chats|search input textbox|search or start a new chat)$/i;
+  const DISTINCT_SEARCH_LABEL = /^(?:search input textbox|search or start a new chat)$/i;
+  async function findSearch() {
+    // Restrict the generic Search name to the main chat sidebar. Other
+    // search fields (messages, group members, etc.) are not valid targets.
+    const side=page.locator("#side");
+    const precise=side.getByRole("textbox",{name:DISTINCT_SEARCH_LABEL})
+      .or(side.getByRole("searchbox",{name:DISTINCT_SEARCH_LABEL}))
+      .or(side.locator('[contenteditable="true"][aria-label="Search input textbox" i], [contenteditable="true"][title="Search input textbox" i], input[placeholder="Search or start a new chat" i]'))
+      .filter({visible:true});
+    if (await precise.count()) return await oneVisible(precise)?precise:null;
+    const distinct=page.getByRole("textbox",{name:DISTINCT_SEARCH_LABEL})
+      .or(page.getByRole("searchbox",{name:DISTINCT_SEARCH_LABEL}))
+      .filter({visible:true});
+    if (await distinct.count()) return await oneVisible(distinct)?distinct:null;
+    const scoped=side.getByRole("textbox",{name:SEARCH_LABEL})
+      .or(side.getByRole("searchbox",{name:SEARCH_LABEL})).filter({visible:true});
+    if (await scoped.count()) return await oneVisible(scoped)?scoped:null;
+    const known=side.locator('div[contenteditable="true"][data-tab="3"]').filter({visible:true});
+    return await oneVisible(known)?known:null;
+  }
+  function exactResult(name) {
+    // JSON-quoted string safely escapes quotes and backslashes for this CSS
+    // string selector. groupArgs rejects control characters.
+    return page.locator("#pane-side").locator('span[title=' + JSON.stringify(name) + ']').filter({visible:true});
+  }
+  async function searchMatches(search,name) {
+    if (!await oneVisible(search)) return false;
+    const value=await search.evaluate(el=>typeof el.value==="string"?el.value:(el.innerText??el.textContent),undefined,{timeout:3000});
+    return typeof value==="string" && value.replace(/[\u200b\u200e\u200f\u2060\ufeff]/g,"").trim()===name;
+  }
+  async function autoOpenGroup(name,signal,onProgress) {
+    // First wait for login, an already-open intended chat, or the exact
+    // main search field. QR login remains a user action if required.
+    await waitFor(async()=>{
+      await session.dismissReleaseNotes(signal,onProgress);
+      return await oneVisible(activeHeader(name)) || !!(await findSearch());
+    },signal,"SEARCH_FIELD",60000);
+    if (!await oneVisible(activeHeader(name))) {
+      const search=await findSearch();
+      if (!search) throw new ManagementError("SEARCH_FIELD");
+      onProgress("Entering the exact group name in the main WhatsApp chat search.");
+      checkOrigin(signal);
+      await search.fill(name,{timeout:4000});
+      const match=exactResult(name);
+      // Wait for the results to settle. A changing/duplicate result must
+      // never be resolved with first(), Enter, fuzzy matching or force-click.
+      let stable=0;
+      await waitFor(async()=>{
+        if (!await searchMatches(search,name)) throw new ManagementError("SEARCH_CHANGED");
+        const count=await match.count();
+        if (count>1) throw new ManagementError("SEARCH_AMBIGUOUS");
+        stable=count===1&&await match.isVisible()?stable+1:0;
+        return stable>=3;
+      },signal,"SEARCH_RESULTS",15000);
+      checkOrigin(signal);
+      if (!await searchMatches(search,name)) throw new ManagementError("SEARCH_CHANGED");
+      if (!await oneVisible(match)) throw new ManagementError("SEARCH_AMBIGUOUS");
+      onProgress("Opening the uniquely matched existing chat.");
+      await match.click({timeout:4000});
+      await waitFor(()=>oneVisible(activeHeader(name)),signal,"GROUP_HEADER",15000);
+    }
+    await sameGroup(name,signal);
+    if (!await oneVisible(infoHeading())) {
+      const header=activeHeader(name);
+      if (!await oneVisible(header)) throw new ManagementError("GROUP_HEADER");
+      checkOrigin(signal);
+      onProgress("Opening Group info for the matched group.");
+      await header.click({timeout:4000});
+      await waitFor(async()=>{
+        await sameGroup(name,signal);
+        return oneVisible(infoHeading());
+      },signal,"GROUP_INFO",15000);
+    }
+    await checkGroup(name,signal);
+  }
   async function invitePanel() {
     // Confirm the invite screen by its exact heading AND the Copy link
     // control shown in that screen. Never search chat content for URLs.
@@ -149,10 +231,18 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
       page=session.page();
     },
     async waitForGroup(name,signal,onProgress) {
-      await waitFor(async()=>{
-        await session.dismissReleaseNotes(signal,onProgress);
-        return await oneVisible(activeHeader(name)) && await oneVisible(infoHeading());
-      },signal,"GROUP_SELECTION");
+      try {
+        await autoOpenGroup(name,signal,onProgress);
+      } catch(error) {
+        checkOrigin(signal);
+        const code=error instanceof ManagementError&&Object.hasOwn(DIAGNOSTICS,error.code)?error.code:"GROUP_SELECTION";
+        onProgress("Automatic group navigation paused ["+code+"]. "+DIAGNOSTICS[code]+
+          " In WhatsApp, select the intended group yourself and click its name/header to open Group info. Waiting for the exact group.");
+        await waitFor(async()=>{
+          await session.dismissReleaseNotes(signal,onProgress);
+          return await oneVisible(activeHeader(name)) && await oneVisible(infoHeading());
+        },signal,"GROUP_SELECTION");
+      }
       await checkGroup(name,signal);
       return {inviteAvailable:!!(await inviteControl())};
     },
@@ -205,10 +295,10 @@ function createManagementRunner({whatsappRoot,profileDir,uiFactory=createManagem
 function addManagementTools(registry,runner) {
   if(typeof runner!=="function") return;
   for(const [name,description,approvalMessage] of [
-    [INSPECT,"Verify an existing manually selected WhatsApp group's exact name and Group info. Report whether the invite control is visible, without reading members, contacts, descriptions or messages.",
-      "Open WhatsApp Web and inspect only the intended group's exact header and invite-control availability. Select the group manually."],
-    [INVITE,"Obtain the invite link of an existing group the user is authorized to manage. User selects the group, confirms it twice; the link is returned locally in a terminal result and never shared or reset.",
-      "Open WhatsApp Web for the exact authorized group. Select it manually. A separate approval is required before opening and reading the invite link."]
+    [INSPECT,"Find an existing WhatsApp group by the exact user-requested name, open a unique match and verify Group info. Report whether the invite control is visible, without reading members, contacts, descriptions or messages.",
+      "Open WhatsApp Web, search only for the exact intended group name, open a unique match and verify Group info. Manual selection is requested if navigation is ambiguous."],
+    [INVITE,"Obtain the invite link of an existing group the user is authorized to manage. Search for the exact group name, open a unique match and verify Group info; the user confirms the intended group before invite access; the link is returned locally in a terminal result and never shared or reset.",
+      "Open WhatsApp Web and search for the exact authorized group name. Open only a unique match and verify Group info, or ask you to select it manually if ambiguous. A separate approval is required before opening and reading the invite link."]
   ]) {
     registry[name]={
       description, schema:{groupName:"exact user-requested existing group name, 1–80 characters; no contact details"},

@@ -168,8 +168,10 @@ First test using a small test group you own:
 Check the existing WhatsApp group named "Agent Test 03".
 ```
 
-Approve opening WhatsApp Web, manually open the intended group's chat and
-click its name/header to open **Group info**. The agent confirms the exact
+Approve opening WhatsApp Web. The agent searches for the exact group name,
+opens the unique matching chat and clicks its name/header to open **Group
+info**. If search results are missing or ambiguous or the UI has changed,
+it asks you to select the intended group manually. It confirms the exact
 group name and reports whether a unique Invite via link control is visible.
 It does not change settings or read any member list.
 
@@ -179,7 +181,8 @@ Next test (only for a group whose invite link you are authorized to manage):
 Get the invite link for WhatsApp group "Agent Test 03".
 ```
 
-1. Approve the initial action and open the intended group's **Group info**.
+1. Approve the initial action. The agent opens the unique exact matching
+   group's **Group info** automatically (or asks for manual navigation if needed).
 2. Review the exact group name and grant the separate invite-link approval.
 3. The agent attempts to open the scoped **Invite via link** screen. If that
    control cannot be located safely, follow the dashboard's manual navigation
