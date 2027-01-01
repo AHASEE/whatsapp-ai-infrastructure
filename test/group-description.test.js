@@ -109,15 +109,21 @@ test("already matching description never saves and uncertain submission is never
 });
 
 test("description browser controls scope editing to a named dialog, recheck, save once, reopen and compare",async()=>{
-  for(const scenario of ["named","icon","already","manual_open","changed_before_approval","duplicate_save","mismatch_after_save"]){
+  for(const scenario of ["named","icon","already","manual_open","changed_before_approval","duplicate_save","mismatch_after_save",
+    "native","native_disabled","native_duplicate","native_wrong_icon"]){
     let stage="info",stored=scenario==="already"?description:"Previous fixture description",draft="",saveClicks=0,approved=false;
     const actions=[];
+    const controller=new AbortController();
     class Locator{
       constructor(kind){this.kind=kind;}
       filter(){return this;}
       or(){return this;}
       and(){return this;}
       locator(selector){
+        if(this.kind==="nativeOpener"){
+          assert.match(selector,/local-name\(\)="title".*="ic-edit"/);
+          return new Locator("editIcon");
+        }
         if(this.kind==="infoPanel"){
           if(selector.startsWith("button["))return new Locator("missing");
           throw Error("Unexpected panel locator "+selector);
@@ -140,12 +146,15 @@ test("description browser controls scope editing to a named dialog, recheck, sav
       }
       async count(){
         if(this.kind==="save"&&scenario==="duplicate_save"&&approved)return 2;
+        if(this.kind==="nativeOpener"&&stage==="info"&&scenario==="native_duplicate")return 2;
+        if(this.kind==="nativeOpener")return Number(stage==="info"&&scenario.startsWith("native"));
+        if(this.kind==="editIcon")return Number(scenario!=="native_wrong_icon");
         return Number(["infoHeading","infoPanel","opener"].includes(this.kind)&&stage==="info"||
           ["dialog","editHeading","field","save","icon"].includes(this.kind)&&stage==="editor");
       }
       async isVisible(){return (await this.count())===1;}
       async isEditable(){return this.kind==="field"&&stage==="editor";}
-      async isEnabled(){return this.kind==="opener"||["save","icon"].includes(this.kind)&&draft!==stored;}
+      async isEnabled(){return this.kind==="opener"||this.kind==="nativeOpener"&&scenario!=="native_disabled"||["save","icon"].includes(this.kind)&&draft!==stored;}
       async boundingBox(){return {width:400,height:600};}
       async fill(value){assert.equal(this.kind,"field");assert.equal(stage,"editor");actions.push("fill");draft=value;}
       async evaluate(fn,arg){
@@ -153,7 +162,7 @@ test("description browser controls scope editing to a named dialog, recheck, sav
         return fn({isConnected:true,value:draft},arg);
       }
       async click(){
-        if(this.kind==="opener"){actions.push("openEditor");stage="editor";draft=stored;return;}
+        if(this.kind==="opener"||this.kind==="nativeOpener"){actions.push(this.kind==="nativeOpener"?"nativeOpenEditor":"openEditor");stage="editor";draft=stored;return;}
         assert.ok(["save","icon"].includes(this.kind));assert.ok(approved);
         actions.push("save");saveClicks++;
         if(scenario!=="mismatch_after_save")stored=draft;
@@ -161,7 +170,8 @@ test("description browser controls scope editing to a named dialog, recheck, sav
       }
     }
     const page={
-      locator:selector=>new Locator(selector.startsWith("dialog,")?"dialog":selector==='[data-testid="drawer-right"]'?"infoPanel":"missing"),
+      locator:selector=>new Locator(selector.startsWith("dialog,")?"dialog":selector==='[data-testid="drawer-right"]'?"infoPanel":
+        selector==='button[type="button"][aria-label="Edit group description"]'?"nativeOpener":"missing"),
       getByText:()=>new Locator("editHeading")
     };
     const checkOrigin=signal=>{if(signal?.aborted)throw Error("Cancelled");};
@@ -180,10 +190,11 @@ test("description browser controls scope editing to a named dialog, recheck, sav
       };
     }
     const ui={...controls,open:async()=>{},waitForGroup:async()=>{},close:async()=>{}};
-    const r=await runDescriptionUpdate({groupName,description,ui,onProgress:msg=>{
+    const r=await runDescriptionUpdate({groupName,description,ui,signal:controller.signal,onProgress:msg=>{
       if(scenario==="manual_open"&&msg.startsWith("In the exact group")){
         stage="editor";draft=stored;actions.push("manualOpen");
       }
+      if(["native_disabled","native_duplicate","native_wrong_icon"].includes(scenario)&&msg.startsWith("In the exact group"))controller.abort();
     },requestApproval:async req=>{
       assert.equal(req.arguments.description,description);
       assert.equal(saveClicks,0);
@@ -191,9 +202,12 @@ test("description browser controls scope editing to a named dialog, recheck, sav
       if(scenario==="changed_before_approval")draft="Other draft";
       return true;
     }});
-    const success=["named","icon","already","manual_open"].includes(scenario);
-    assert.equal(r.status,success?"completed":scenario==="mismatch_after_save"?"unverified":"tool_error",scenario+": "+r.message);
-    assert.equal(saveClicks,["named","icon","manual_open","mismatch_after_save"].includes(scenario)?1:0,scenario);
+    const success=["named","icon","already","manual_open","native"].includes(scenario);
+    const blocked=["native_disabled","native_duplicate","native_wrong_icon"].includes(scenario);
+    assert.equal(r.status,success?"completed":blocked?"cancelled":scenario==="mismatch_after_save"?"unverified":"tool_error",scenario+": "+r.message);
+    assert.equal(saveClicks,["named","icon","manual_open","mismatch_after_save","native"].includes(scenario)?1:0,scenario);
     if(["named","icon","manual_open"].includes(scenario))assert.equal(actions.at(-1),"openEditor",scenario);
+    if(scenario==="native")assert.deepEqual(actions,["nativeOpenEditor","fill","save","nativeOpenEditor"]);
+    if(blocked)assert.deepEqual(actions,[]);
   }
 });

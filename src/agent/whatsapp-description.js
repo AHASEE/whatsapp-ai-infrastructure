@@ -117,6 +117,20 @@ function createDescriptionControls({getPage,sameGroup,checkGroup,checkOrigin,inf
     return box&&box.width<=900&&box.height<=1200?bounded:null;
   }
   async function opener(){
+    // The live Group info drawer has two identical ic-edit icons. The
+    // description button has this exact native aria-label, whereas the
+    // name button says "Edit group subject". The verified group and
+    // Group info heading are already required before calling opener.
+    // Do not depend on the changing drawer wrapper or generic edit icon.
+    if(!await oneVisible(infoHeading()))return null;
+    const native=page().locator('button[type="button"][aria-label="Edit group description"]').filter({visible:true});
+    const count=await native.count();
+    if(count){
+      if(count!==1||!await oneVisible(native)||!await native.isEnabled({timeout:1000}))return null;
+      const icon=native.locator('xpath=.//*[local-name()="svg"]/*[local-name()="title" and normalize-space(.)="ic-edit"]');
+      if(await icon.count()!==1)return null;
+      return native;
+    }
     const panel=await infoPanel();
     if(!panel)return null;
     const named=panel.getByRole("button",{name:OPEN_LABEL})
@@ -186,7 +200,7 @@ function createDescriptionControls({getPage,sameGroup,checkGroup,checkOrigin,inf
     const control=await opener();
     if(control){
       try{
-        await sameGroup(name,signal);
+        await checkGroup(name,signal);
         checkOrigin(signal);
         await control.click({timeout:4000});
       }catch{/* Navigation may still have opened the editor. Never retry the click. */}

@@ -232,6 +232,8 @@ Update the description of my existing WhatsApp group "BTK Group" to "Bahria Town
    the exact group and its Group info, then locates the description editor.
    On the verified current layout it uses the dedicated Group info header
    button (rather than clicking non-interactive group-title text).
+   It then targets the native `Edit group description` button with its
+   own accessible label and edit icon, not the identically drawn subject edit.
    If the live layout is not recognized, open **Group info > Add/Edit group
    description** yourself when instructed. Do not type or click Save.
 2. Review the unsaved description and exact group. Approve the separate
