@@ -209,8 +209,8 @@ link into prompts, screenshots shared with others, or source code. The
 result is terminal, not sent to the model, and not persisted in task history.
 It is retained in the current local dashboard result until the next task
 or dashboard restart. Opening an invite screen can expose or generate a
-link, so the extra approval is intentional. No reset, distribution or automatic
-member addition is implemented.
+link, so the extra approval is intentional. No reset, distribution or
+member addition occurs in this invite-link workflow.
 
 ## Phase 3B: approved group description update
 
@@ -246,9 +246,39 @@ Update the description of my existing WhatsApp group "BTK Group" to "Bahria Town
 The MVP supports a single line of 1–256 characters without links, phone
 numbers, contact details, or credentials. Existing description text is
 compared locally, not returned to the provider or task history. Group name,
-permissions, membership changes and message sending remain disabled.
+permissions, membership changes and message sending are not part of the description tool.
 The live description editor has not yet been validated on WhatsApp Web;
 the adapter intentionally stops if the control or editor is ambiguous.
+
+## Phase 3C: add one consenting member to an existing group
+
+Keep both flags enabled in the local dashboard process (PowerShell):
+
+```powershell
+$env:AGENT_ENABLE_WHATSAPP_MANAGEMENT="true"
+$env:AGENT_ENABLE_WHATSAPP_GROUP_MEMBERS="true"
+npm run dashboard
+```
+
+Example task: `Add one consenting member to my existing WhatsApp group "BTK Group". I will select the person in WhatsApp.`
+
+Approve opening the exact group. The agent searches for the group, opens
+Group info, checks its numeric member count and attempts to open the
+Add members picker. Select **exactly one person who explicitly opted into
+that group** in the local WhatsApp window. Do not paste contact names,
+numbers or lists into the dashboard, and do not click Add yourself.
+Review the selection and approve the separate final action in the dashboard.
+
+The host requires a uniquely identified picker, evidence of a single
+selection (explicit selected count plus a selected token, or a dedicated
+selected-members region), and a unique enabled Add control. It rechecks the
+pinned selection and control, clicks once and checks for a one-member
+increase in the exact group's count. The specific identity is not
+independently verified. If the picker cannot be recognized, the task stops
+without submission. If WhatsApp presents an additional confirmation or
+the count is not verified, the result is unverified: review WhatsApp
+manually before initiating another task. No automatic retry or bulk-add.
+This UI adapter requires live testing against your current WhatsApp layout.
 
 ## Tool registry
 
@@ -260,6 +290,7 @@ the adapter intentionally stops if the control or editor is ambiguous.
 | inspect_whatsapp_group (opt-in) | Exact selected group and invite control availability | Yes |
 | get_whatsapp_group_invite_link (opt-in) | Local-only invite URL for an authorized existing group; no reset or send | Twice |
 | update_whatsapp_group_description (separate opt-in) | Exact authorized replacement description; save once and verify | Twice |
+| add_whatsapp_group_member (separate opt-in) | One manually selected, opted-in member; click once and verify count | Twice |
 | read_source | Bounded allowlisted source excerpt sent to AI provider | Yes |
 | recent_task_history | Recent status, tool names and timestamps only | No |
 | save_group_invitation_draft | Local opt-in invitation draft; no send or group creation | Yes |
@@ -281,7 +312,7 @@ expire after two minutes and cannot be replayed.
 - By default the agent is limited to planning and local workflows. With
   explicit opt-in it can open the interactive group wizard and group info
   or authorized invite-link screen described above; a separate opt-in enables
-  the single, approved description edit workflow.
+  the single, approved description edit workflow or one-member addition.
   It never automatically selects or extracts contacts, reads private group
   messages, bulk-adds members, sends messages, invokes arbitrary shell
   commands, edits source files or publishes listings.

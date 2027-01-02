@@ -4,6 +4,8 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { groupArgs, createManagementSession } = require("./whatsapp-group");
 const { DESCRIPTION,descriptionArgs,runDescriptionUpdate,createDescriptionControls } = require("./whatsapp-description");
 
+const { ADD_MEMBER,runMemberAddition,createMemberControls } = require("./whatsapp-members");
+
 const INSPECT = "inspect_whatsapp_group";
 const INVITE = "get_whatsapp_group_invite_link";
 const ORIGIN = "https://web.whatsapp.com";
@@ -44,6 +46,7 @@ function normalizeInvite(value) {
 }
 
 async function runManagement({ action, groupName, description, ui, signal, requestApproval, onProgress=()=>{} }) {
+  if(action===ADD_MEMBER)return runMemberAddition({groupName,ui,signal,requestApproval,onProgress});
   if(action===DESCRIPTION)return runDescriptionUpdate({groupName,description,ui,signal,requestApproval,onProgress});
   let stage = "OPEN";
   try {
@@ -412,7 +415,7 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
       try{
         await sameGroup(name,signal);
         if(dedicated)await dedicated.click({timeout:6000});
-        else if(action===DESCRIPTION)await clickDescriptionHeader(name,title,control,signal);
+        else if(action===DESCRIPTION||action===ADD_MEMBER)await clickDescriptionHeader(name,title,control,signal);
         else await control.click({timeout:6000});
       }catch{
         // A click may already have opened the panel before the element
@@ -461,7 +464,7 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
         // intended group/card was actually opened.
         if(await oneVisible(activeHeader(name)) && await confirmGroupContext(name,signal,action)){
           await checkGroup(name,signal);
-          return {inviteAvailable:action===DESCRIPTION?false:!!(await (groupContext==="welcome"?welcomeInviteControl():inviteControl()))};
+          return {inviteAvailable:action===DESCRIPTION||action===ADD_MEMBER?false:!!(await (groupContext==="welcome"?welcomeInviteControl():inviteControl()))};
         }
         const code=error instanceof ManagementError&&Object.hasOwn(DIAGNOSTICS,error.code)?error.code:"GROUP_SELECTION";
         onProgress("Automatic group navigation paused ["+code+"]. "+DIAGNOSTICS[code]+
@@ -473,7 +476,7 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
         },signal,"GROUP_SELECTION");
       }
       await checkGroup(name,signal);
-      return {inviteAvailable:action===DESCRIPTION?false:!!(await (groupContext==="welcome"?welcomeInviteControl():inviteControl()))};
+      return {inviteAvailable:action===DESCRIPTION||action===ADD_MEMBER?false:!!(await (groupContext==="welcome"?welcomeInviteControl():inviteControl()))};
     },
     checkGroup,
     async openInvite(name,signal) {
@@ -513,6 +516,7 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
       await sameGroup(name,signal);
       return url;
     },
+    ...createMemberControls({getPage:()=>page,sameGroup,checkGroup,checkOrigin,infoHeading,oneVisible}),
     ...createDescriptionControls({getPage:()=>page,sameGroup,checkGroup,checkOrigin,infoHeading,oneVisible}),
     async close() { await session.close(); }
   };
@@ -522,7 +526,7 @@ function createManagementRunner({whatsappRoot,profileDir,uiFactory=createManagem
   return (action,args,host) => runManagement({action,...args,...host,ui:uiFactory({whatsappRoot,profileDir})});
 }
 
-function addManagementTools(registry,runner,enableGroupDescription=false) {
+function addManagementTools(registry,runner,enableGroupDescription=false,enableGroupMembers=false) {
   if(typeof runner!=="function") return;
   for(const [name,description,approvalMessage] of [
     [INSPECT,"Find an existing WhatsApp group by the exact user-requested name, open a unique match and verify Group info. Report whether the invite control is visible, without reading members, contacts, descriptions or messages.",
@@ -534,6 +538,16 @@ function addManagementTools(registry,runner,enableGroupDescription=false) {
       description, schema:{groupName:"exact user-requested existing group name, 1–80 characters; no contact details"},
       requiresApproval:true,approvalMessage,validate:groupArgs,terminal:true,
       execute:(args,host)=>runner(name,args,host)
+    };
+  }
+  if(enableGroupMembers===true){
+    registry[ADD_MEMBER]={
+      description:"Add exactly one consenting person to an exact existing group the user is authorized to manage. The user manually selects that person locally in WhatsApp; a separate final approval is required before a single Add click. Verify only the numeric group member count, never read or collect contact lists or messages. Terminal, no retry.",
+      schema:{groupName:"exact user-requested existing group name, 1–80 characters; no contact details"},
+      requiresApproval:true,
+      approvalMessage:"Open the exact existing group and its local Add members picker. Select exactly one person who explicitly agreed to join. A separate approval is required before the agent clicks Add.",
+      validate:groupArgs,terminal:true,
+      execute:(args,host)=>runner(ADD_MEMBER,args,host)
     };
   }
   if(enableGroupDescription===true){

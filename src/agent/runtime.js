@@ -21,7 +21,8 @@ function loadRuntime(){
     ? createManagementRunner({whatsappRoot:process.env.PROJECT_ROOT,profileDir:path.join(root,"data","agent","whatsapp-browser")})
     : undefined;
   const enableGroupDescription=process.env.AGENT_ENABLE_WHATSAPP_GROUP_DESCRIPTION==="true";
-  const registry=createRegistry({assistantRoot:root,whatsappRoot:process.env.PROJECT_ROOT,store,groupRunner,managementRunner,enableGroupDescription});
+  const enableGroupMembers=process.env.AGENT_ENABLE_WHATSAPP_GROUP_MEMBERS==="true";
+  const registry=createRegistry({assistantRoot:root,whatsappRoot:process.env.PROJECT_ROOT,store,groupRunner,managementRunner,enableGroupDescription,enableGroupMembers});
   const {chat}=provider==="gemini"?require("../gemini"):require("../groq");
   return {provider,store,registry,chat};
 }
