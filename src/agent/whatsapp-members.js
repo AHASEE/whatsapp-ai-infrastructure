@@ -21,7 +21,7 @@ function checkAbort(signal){if(signal?.aborted)throw Error("Cancelled.");}
 function result(status,message){return {status,message};}
 function validCount(n){return Number.isInteger(n)&&n>=1&&n<=999999;}
 
-async function runMemberAddition({groupName,ui,signal,requestApproval,onProgress=()=>{}}){
+async function runMemberAddition({groupName,ui,signal,requestApproval,onProgress=()=>{},onCheckpoint=()=>{}}){
   let stage="OPEN",mayHaveSubmitted=false;
   const uncertain=()=>result("unverified","Add may have been submitted for "+groupName+
     ". A one-member increase was not confirmed. If WhatsApp shows another confirmation, review it manually; otherwise check Group info before another task. The agent will not retry.");
@@ -31,13 +31,16 @@ async function runMemberAddition({groupName,ui,signal,requestApproval,onProgress
     onProgress("Opening your authorized WhatsApp session.");
     await ui.open(signal);
     checkAbort(signal);
+    onCheckpoint("browser_opened");
     stage="GROUP_SELECTION";
     await ui.waitForGroup(groupName,signal,onProgress,ADD_MEMBER);
     checkAbort(signal);
+    onCheckpoint("exact_group_context_confirmed");
     stage="MEMBER_PICKER";
     const prepared=await ui.prepareMember(groupName,signal,onProgress);
     checkAbort(signal);
     if(prepared?.ready!==true||prepared.selected!==1||!validCount(prepared.before)||!CONTROL_TYPES.includes(prepared.control))throw Error("Invalid preparation.");
+    onCheckpoint("single_selection_prepared");
     stage="APPROVAL";
     onProgress("Review the exact group and the one selected participant in WhatsApp. Do not click Add yourself. Return to the dashboard for approval.");
     const approved=await requestApproval({
@@ -50,14 +53,18 @@ async function runMemberAddition({groupName,ui,signal,requestApproval,onProgress
     stage="SELECTION_CHANGED";
     await ui.checkMember(groupName,prepared.control,signal);
     checkAbort(signal);
+    onCheckpoint("selection_rechecked_after_approval");
     onProgress("Submitting the approved one-member addition once, then checking the group member count.");
     mayHaveSubmitted=true;
     await ui.addMember(groupName,prepared.control,signal);
     checkAbort(signal);
     const after=await ui.verifyMember(groupName,prepared.before,signal);
     checkAbort(signal);
-    if(after===prepared.before+1)return result("completed","WhatsApp showed the member count for "+groupName+
+    if(after===prepared.before+1){
+      onCheckpoint("member_count_increase_verified");
+      return result("completed","WhatsApp showed the member count for "+groupName+
       " increase from "+prepared.before+" to "+after+" after the approved Add. The selected person's identity was not independently checked. No message or invite link was sent by the agent.");
+    }
     return uncertain();
   }catch{
     if(mayHaveSubmitted)return uncertain();

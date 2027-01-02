@@ -9,6 +9,7 @@ async function main(){
   try{
     console.log("Combined Agent | local workflows, review and approved actions");
     console.log("Provider: "+runtime.provider+" | /exit to quit | /tools to list tools");
+    console.log("Experience memory: "+(runtime.memory?"enabled":"disabled"));
     console.log("Never paste credentials, phone lists or private messages into a task.");
     async function execute(task){
       const result=await executeTask(runtime,{
@@ -26,6 +27,7 @@ async function main(){
       });
       console.log("\n["+result.status+"] "+safeText(result.answer)+"\n");
       if(result.historyError)console.log(result.historyError);
+      if(result.memoryError)console.log(result.memoryError);
       if(!["completed","needs_input"].includes(result.status))process.exitCode=1;
     }
     const task=process.argv.slice(2).join(" ").trim();
@@ -37,7 +39,7 @@ async function main(){
       if(input==="/tools"){console.log(Object.keys(runtime.registry).join("\n"));continue;}
       if(input)await execute(input);
     }
-  }finally{rl.close();}
+  }finally{rl.close();runtime.memory?.close();}
 }
 if(require.main===module)main().catch(error=>{console.error("[Startup Error] "+safeText(error.message));process.exitCode=1;});
 module.exports={main};

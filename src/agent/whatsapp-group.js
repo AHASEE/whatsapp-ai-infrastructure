@@ -61,7 +61,7 @@ function outcome(status, message) {
 
 // All user-visible results are generated locally; no DOM contents or contacts
 // are passed to the model. There is exactly one possible submission.
-async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onProgress = () => {} }) {
+async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onProgress = () => {}, onCheckpoint=()=>{} }) {
   let submissionState = "none", manualSubmission = false, stage = "OPEN", controlCode = "UNKNOWN";
   function unverified() {
     const description = submissionState === "manual_wait"
@@ -76,6 +76,7 @@ async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onP
     onProgress("Opening WhatsApp Web. Scan the QR code with your authorized account if needed.");
     await ui.open(signal);
     checkAbort(signal);
+    onCheckpoint("browser_opened");
     stage = "WIZARD";
     onProgress("Waiting for WhatsApp login. Scan the QR code if shown and keep Chrome open.");
     const navigation = await ui.openWizard(groupName, signal, onProgress);
@@ -93,6 +94,7 @@ async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onP
       if (typeof code === "string" && /^[A-Z_]{1,50}$/.test(code)) controlCode = code;
     }
     checkAbort(signal);
+    onCheckpoint("group_form_prepared");
     onProgress(manualSubmission
       ? "Group name confirmed. Automatic Create control not found. Review the group in WhatsApp and approve the manual submission here first. Do not create yet."
       : "Review the selected participants and group name in WhatsApp, then return here for the final approval.");
@@ -108,6 +110,7 @@ async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onP
     stage = "FORM_CHANGED";
     await ui.checkReady(groupName, signal, manualSubmission);
     checkAbort(signal);
+    onCheckpoint("form_rechecked_after_approval");
     // After manual instructions or an automatic click, submission may have
     // happened even if verification fails or cancellation arrives.
     if (manualSubmission) {
@@ -121,6 +124,8 @@ async function runInteractiveGroup({ ui, groupName, signal, requestApproval, onP
     }
     checkAbort(signal);
     if (await ui.verify(groupName, signal, manualSubmission)) {
+      checkAbort(signal);
+      onCheckpoint("group_header_verified");
       return outcome("completed", "WhatsApp displayed the group header for " + groupName +
         (manualSubmission ? " after manual creation." : " after Create.") +
         " Check the group and its members in WhatsApp; membership was not independently verified.");

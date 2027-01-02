@@ -332,6 +332,69 @@ Playwright from PROJECT_ROOT and an intercepted synthetic HTML page
 or a browser executable at `AGENT_UI_TEST_BROWSER`. Live WhatsApp layout
 testing is separate.
 
+## Phase 4B: multi-layer experience memory
+
+Enable the opt-in local SQLite memory manager. Node.js **22.13+** is
+required for this optional feature (Node.js 24 LTS recommended). The
+existing agent without memory retains its earlier Node.js requirement.
+No additional npm package or hosted database is required.
+
+```powershell
+node -v
+$env:AGENT_ENABLE_MEMORY="true"
+$env:AGENT_ENABLE_WHATSAPP_SELF_HEALING="true"
+$env:AGENT_ENABLE_WHATSAPP_MANAGEMENT="true"
+$env:AGENT_ENABLE_WHATSAPP_GROUP_MEMBERS="true"
+npm run dashboard
+```
+
+Open the **Agent memory** panel to inspect task counts, learned workflows
+with verified checkpoints, recent error categories and learned tool
+experience. Save a preferred answer language if desired.
+
+| Layer | Stored experience |
+| --- | --- |
+| Selector | The existing separate local UI descriptor memory (`ui-memory.json`) |
+| Task | Bounded task outcomes, recognized tools, and verified host checkpoints |
+| Conversation | Latest structured turn summaries, not full conversation transcripts |
+| Workflow | Actual successful tool sequences and host-confirmed navigation/verification checkpoints, with success counts |
+| Error | Allowlisted failure categories, occurrence counts, fixed recovery hints, and whether a later run succeeded |
+| Knowledge | Observed tool outcomes and explicitly chosen language/group-context preferences |
+
+The new records are kept in `data/agent/memory.sqlite` (private local
+state, ignored by Git). Retention is bounded to 250 task records, 30 turn
+summaries, and 100 distinct successful recipes. Error and tool experience
+are limited to known tools/categories. Each new task retrieves a bounded
+summary of relevant prior experience and supplies it as **data** to the
+configured AI provider. Historical workflow entries guide planning but
+are never executed or treated as permission. Failed/unverified/denied
+runs do not become successful workflows; later successes are observations,
+not proof that a particular fix caused them.
+
+Conversation continuity: the **Remember the name of the last verified
+group** setting is off by default. If explicitly enabled, the exact
+non-sensitive group name from a successfully verified, user-requested
+group action can be retained. On a later explicit request such as
+“Add one consenting member to the same group”, the remembered name is
+included in provider context; initial and final action approvals still
+apply. If there is no supplied or remembered target, the host asks for
+the exact group name. Disable the setting to forget that name. Names with
+contact-like data or unsupported punctuation are not memorized. Do not use
+the setting for confidential group names.
+
+The memory never stores raw prompts, AI replies, chats, phone numbers,
+contacts, invite URLs, approval contents, group descriptions or private
+source excerpts. Legacy local draft storage and selector memory remain
+separate. **Clear experience memory** in the dashboard deletes SQLite
+experience and preferences after confirmation (it does not delete legacy
+task history, drafts or the separate selector file). Settings and deletion
+are local dashboard actions, not model-accessible tools.
+
+`npm test` includes SQLite persistence, privacy, workflow checkpoints,
+fresh authorization, memory retrieval and dashboard access tests. On
+older Node versions only the optional memory tests are skipped; the
+memory feature itself refuses to start if SQLite support is unavailable.
+
 ## Tool registry
 
 | Tool | Effect | Approval |

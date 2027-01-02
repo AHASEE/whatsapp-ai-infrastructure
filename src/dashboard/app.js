@@ -1,7 +1,7 @@
 "use strict";
 const token=document.querySelector('meta[name="agent-token"]').content;
 const el=id=>document.getElementById(id);
-let state=null, busy=false;
+let state=null, busy=false, memoryPrefsSignature=null;
 async function api(path,data){
   const options={headers:{"x-agent-token":token}};
   if(data!==undefined){options.method="POST";options.headers["Content-Type"]="application/json";options.body=JSON.stringify(data);}
@@ -24,6 +24,51 @@ function fillRecords(id,records,render){
 }
 function append(node,tag,text){const item=document.createElement(tag);item.textContent=text;node.append(item);return item;}
 function details(node,title,content){const d=document.createElement("details");append(d,"summary",title);append(d,"pre",content);node.append(d);}
+function renderMemory(memory,pending){
+  const enabled=memory?.enabled===true;
+  el("memory-status").textContent=enabled?(memory.error?"Unavailable":"Active"):"Off";
+  el("memory-note").textContent=memory?.error||(enabled?
+    "Local SQLite experience memory. Bounded context may guide the AI; raw prompts, answers, private chats and approvals are not saved.":
+    "Set AGENT_ENABLE_MEMORY=true and restart the dashboard to enable local experience memory.");
+  el("memory-content").hidden=!enabled||!!memory.error;
+  if(!enabled||memory.error)return;
+  const counts=memory.counts||{};
+  const labels={tasks:"Tasks",turns:"Conversation turns",workflows:"Workflows",errors:"Error types",knowledge:"Knowledge"};
+  const countsNode=el("memory-counts");
+  const countsSignature=JSON.stringify(counts);
+  if(countsNode.dataset.signature!==countsSignature){
+    countsNode.dataset.signature=countsSignature;countsNode.replaceChildren();
+    for(const [key,label] of Object.entries(labels)){
+      const cell=document.createElement("div");cell.className="memory-metric";
+      append(cell,"strong",String(counts[key]??0));append(cell,"span",label);countsNode.append(cell);
+    }
+  }
+  fillRecords("memory-workflows",memory.workflows||[],(n,r)=>{
+    append(n,"strong",r.steps.map(s=>s.tool.replaceAll("_"," ")).join(" → "));
+    append(n,"p",r.successes+" successful run(s)");
+    const milestones=r.steps.flatMap(s=>s.checkpoints).map(s=>s.replaceAll("_"," "));
+    if(milestones.length)details(n,"Verified steps",milestones.join("\n"));
+  });
+  fillRecords("memory-errors",memory.errors||[],(n,r)=>{
+    append(n,"strong",r.code+" · "+r.count+" occurrence(s)");
+    append(n,"p",r.tool.replaceAll("_"," "));append(n,"p",r.hint);
+    if(r.laterSuccess)append(n,"p","A later run of this tool succeeded.");
+  });
+  fillRecords("memory-knowledge",memory.toolKnowledge||[],(n,r)=>{
+    append(n,"strong",r.tool.replaceAll("_"," "));
+    append(n,"p",r.successes+" successful · "+r.failures+" other outcomes");
+    append(n,"p","Last: "+r.lastOutcome.replaceAll("_"," "));
+  });
+  const prefs=memory.preferences;
+  const signature=JSON.stringify(prefs);
+  if(signature!==memoryPrefsSignature){
+    memoryPrefsSignature=signature;
+    el("memory-language").value=prefs.language;
+    el("memory-remember-group").checked=prefs.rememberGroup;
+    el("memory-last-group").textContent=prefs.lastVerifiedGroup?"Last verified group: "+prefs.lastVerifiedGroup:"No verified group name remembered.";
+  }
+  for(const id of ["memory-save","memory-clear","memory-language","memory-remember-group"])el(id).disabled=!!pending||busy;
+}
 function render(next){
   state=next;
   const active=next.active;
@@ -35,11 +80,12 @@ function render(next){
   el("task-status").textContent=(active?.status||"ready").replaceAll("_"," ");
   fillList("plan",active?.steps||[],"No active plan");
   fillList("events",(active?.events||[]).map(e=>e.name+" — "+e.status),"No tool calls");
-  el("result").textContent=active?.result?active.result.answer+(active.result.historyError?"\n"+active.result.historyError:""):pending?(active.progress||"Agent working…"):"Run a task to get started.";
+  el("result").textContent=active?.result?active.result.answer+(active.result.historyError?"\n"+active.result.historyError:"")+(active.result.memoryError?"\n"+active.result.memoryError:""):pending?(active.progress||"Agent working…"):"Run a task to get started.";
   const approval=active?.approval;
   el("approval").hidden=!approval;
   if(approval){el("approval-description").textContent=approval.request.description;el("approval-data").textContent=JSON.stringify(approval.request.arguments,null,2);}
   fillList("tools",next.tools,"No tools");
+  renderMemory(next.memory,pending);
   fillRecords("history",next.history,(n,r)=>{
     append(n,"strong",r.payload.status.replaceAll("_"," "));
     append(n,"p",new Date(r.createdAt).toLocaleString());
@@ -78,5 +124,22 @@ el("cancel").addEventListener("click",async()=>{
   const a=state?.active;if(!a)return;
   try{await api("/api/cancel",{taskId:a.id});}catch(e){showError(e.message);}
   await refresh();
+});
+el("memory-form").addEventListener("submit",async e=>{
+  e.preventDefault();if(busy)return;busy=true;
+  try{
+    await api("/api/memory/preferences",{language:el("memory-language").value,rememberGroup:el("memory-remember-group").checked});
+    el("memory-feedback").textContent="Preferences saved.";
+  }catch(e){el("memory-feedback").textContent=e.message;}
+  finally{busy=false;await refresh();}
+});
+el("memory-clear").addEventListener("click",async()=>{
+  if(busy||!window.confirm("Delete stored experience memory and preferences? Selector memory and legacy task history are not deleted."))return;
+  busy=true;
+  try{
+    await api("/api/memory/clear",{confirm:true});
+    el("memory-feedback").textContent="Experience memory cleared.";
+  }catch(e){el("memory-feedback").textContent=e.message;}
+  finally{busy=false;await refresh();}
 });
 (async function loop(){await refresh();setTimeout(loop,1500);})();

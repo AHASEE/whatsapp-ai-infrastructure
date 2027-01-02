@@ -46,21 +46,23 @@ function normalizeInvite(value) {
   return value.trim().split("?")[0];
 }
 
-async function runManagement({ action, groupName, description, ui, signal, requestApproval, onProgress=()=>{} }) {
-  if(action===ADD_MEMBER)return runMemberAddition({groupName,ui,signal,requestApproval,onProgress});
-  if(action===DESCRIPTION)return runDescriptionUpdate({groupName,description,ui,signal,requestApproval,onProgress});
+async function runManagement({ action, groupName, description, ui, signal, requestApproval, onProgress=()=>{}, onCheckpoint=()=>{} }) {
+  if(action===ADD_MEMBER)return runMemberAddition({groupName,ui,signal,requestApproval,onProgress,onCheckpoint});
+  if(action===DESCRIPTION)return runDescriptionUpdate({groupName,description,ui,signal,requestApproval,onProgress,onCheckpoint});
   let stage = "OPEN";
   try {
     checkAbort(signal);
     onProgress("Opening your authorized WhatsApp Web session. Scan the QR code if needed.");
     await ui.open(signal);
     checkAbort(signal);
+    onCheckpoint("browser_opened");
     stage = "GROUP_SELECTION";
     onProgress("Searching WhatsApp for the exact existing group named " + groupName +
       (action===INVITE?" and finding its Group info or dedicated invite control.":" and opening Group info.")+
       " If navigation is ambiguous, the dashboard will request your help. No chat or participant data will be collected.");
     const info = await ui.waitForGroup(groupName, signal, onProgress,action);
     checkAbort(signal);
+    onCheckpoint("exact_group_context_confirmed");
     if (action === INSPECT) {
       return result("completed", "Confirmed the exact active group header and Group info for " + groupName +
         ". Invite via link control was " + (info.inviteAvailable ? "visible" : "not uniquely visible") +
@@ -79,6 +81,7 @@ async function runManagement({ action, groupName, description, ui, signal, reque
     stage = "GROUP_CHANGED";
     await ui.checkGroup(groupName,signal);
     checkAbort(signal);
+    onCheckpoint("invite_access_approved");
     stage = "INVITE_PANEL";
     const automatic = await ui.openInvite(groupName,signal);
     checkAbort(signal);
@@ -89,6 +92,7 @@ async function runManagement({ action, groupName, description, ui, signal, reque
     const link = normalizeInvite(await ui.readInvite(groupName,signal));
     checkAbort(signal);
     if (!link) throw new ManagementError("INVITE_LINK");
+    onCheckpoint("invite_link_verified_locally");
     // Terminal local-only output. The runtime stores only event metadata.
     return result("completed", "Invite link for " + groupName + " (local only):\n" + link +
       "\nShare only with intended, consenting recipients. No messages were sent and the link was not reset.");

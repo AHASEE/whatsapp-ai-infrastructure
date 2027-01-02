@@ -36,7 +36,7 @@ function checkAbort(signal){
 }
 function result(status,message){return {status,message};}
 
-async function runDescriptionUpdate({groupName,description,ui,signal,requestApproval,onProgress=()=>{}}){
+async function runDescriptionUpdate({groupName,description,ui,signal,requestApproval,onProgress=()=>{},onCheckpoint=()=>{}}){
   let stage="OPEN",mayHaveSaved=false;
   const uncertain=()=>result("unverified","Description Save may have been submitted for "+groupName+". The stored description was not independently confirmed. Check WhatsApp manually before starting another task; the agent will not retry.");
   try{
@@ -46,17 +46,21 @@ async function runDescriptionUpdate({groupName,description,ui,signal,requestAppr
     onProgress("Opening your authorized WhatsApp session.");
     await ui.open(signal);
     checkAbort(signal);
+    onCheckpoint("browser_opened");
     stage="GROUP_SELECTION";
     onProgress("Finding the exact existing group "+groupName+" and opening Group info.");
     await ui.waitForGroup(groupName,signal,onProgress,DESCRIPTION);
     checkAbort(signal);
+    onCheckpoint("exact_group_context_confirmed");
     stage="DESCRIPTION_EDITOR";
     const prepared=await ui.prepareDescription(groupName,description,signal,onProgress);
     checkAbort(signal);
     if(prepared?.already===true){
+      onCheckpoint("description_already_matches");
       return result("completed","The stored group description for "+groupName+" already matches the requested text. No Save was clicked.");
     }
     if(prepared?.ready!==true||!["NAMED_SAVE","SCOPED_CHECK_ICON"].includes(prepared.control))throw new DescriptionError("DESCRIPTION_EDITOR");
+    onCheckpoint("description_draft_prepared");
     stage="APPROVAL";
     onProgress("Review the exact group and unsaved description in WhatsApp, then approve in the dashboard. Do not click Save yourself.");
     const approved=await requestApproval({
@@ -69,6 +73,7 @@ async function runDescriptionUpdate({groupName,description,ui,signal,requestAppr
     stage="DESCRIPTION_CHANGED";
     await ui.checkDescription(groupName,description,prepared.control,signal);
     checkAbort(signal);
+    onCheckpoint("description_rechecked_after_approval");
     onProgress("Saving the approved description once and checking the stored value.");
     // A timeout or cancellation after dispatch is uncertain, never a retry.
     mayHaveSaved=true;
@@ -76,6 +81,7 @@ async function runDescriptionUpdate({groupName,description,ui,signal,requestAppr
     checkAbort(signal);
     if(await ui.verifyDescription(groupName,description,signal)===true){
       checkAbort(signal);
+      onCheckpoint("stored_description_verified");
       return result("completed","WhatsApp confirmed the saved description for "+groupName+":\n"+description+"\nNo group name, permissions or members were changed.");
     }
     return uncertain();

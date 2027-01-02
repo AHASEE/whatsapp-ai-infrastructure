@@ -82,8 +82,25 @@ function createDashboard(runtime,{approvalTimeoutMs=120000}={}){
       if(req.headers["x-agent-token"]!==token)return json(403,{error:"Missing dashboard session token."});
       if(req.method==="POST"&&req.headers.origin&&req.headers.origin!=="http://"+expectedHost)return json(403,{error:"Invalid origin."});
       if(req.method==="GET"&&pathname==="/api/state"){
-        return json(200,{provider:runtime.provider,active:makeView(),tools:Object.keys(runtime.registry),
+        let memory={enabled:false};
+        if(runtime.memory){
+          try{memory=runtime.memory.summary();}catch{memory={enabled:true,error:"Memory database unavailable."};}
+        }
+        return json(200,{provider:runtime.provider,active:makeView(),tools:Object.keys(runtime.registry),memory,
           history:runtime.store.list("tasks",20),drafts:runtime.store.list("drafts",20),listings:runtime.store.list("listings",30)});
+      }
+      if(req.method==="POST"&&["/api/memory/preferences","/api/memory/clear"].includes(pathname)){
+        if(!runtime.memory)return json(409,{error:"Experience memory is disabled."});
+        if(active&&!active.result)return json(409,{error:"Wait for the current task to finish."});
+        const input=await body(req);
+        if(active&&!active.result)return json(409,{error:"Wait for the current task to finish."});
+        if(pathname==="/api/memory/preferences"){
+          const preferences=runtime.memory.savePreferences(input);
+          return json(200,{ok:true,preferences});
+        }
+        if(!input||Object.keys(input).length!==1||input.confirm!==true)return json(400,{error:"Explicit memory deletion confirmation required."});
+        runtime.memory.clear();
+        return json(200,{ok:true});
       }
       if(req.method==="POST"&&pathname==="/api/tasks"){
         if(active&&!active.result)return json(409,{error:"A task is already running."});
