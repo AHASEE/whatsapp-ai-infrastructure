@@ -18,26 +18,48 @@ const mt=(name,fn)=>test(name,{skip:supported?false:"Memory requires Node.js 22.
 const groupName="Fixture Group";
 const privateText="PRIVATE_CONTACT_1234567890";
 const memberTrace=["browser_opened","exact_group_context_confirmed","single_selection_prepared","selection_rechecked_after_approval","member_count_increase_verified"];
+// Register ONE teardown hook so resource disposal order is explicit.
+// Separate test.after hooks execute in registration order: on Windows
+// removing a directory before closing SQLite fails with EBUSY/EPERM.
+// Always close HTTP server -> SQLite -> remove fixture directory, even
+// when an earlier disposer or an assertion fails.
+async function drainCleanup(stack){
+  const errors=[];
+  while(stack.length){
+    try{await stack.pop()();}catch(error){errors.push(error);}
+  }
+  if(errors.length)throw new AggregateError(errors,"Memory fixture cleanup failed.");
+}
 function temp(t){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"agent-memory-"));
-  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return root;
+  const stack=[];
+  const defer=fn=>stack.push(fn);
+  defer(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:4,retryDelay:100}));
+  t.after(()=>drainCleanup(stack));
+  return {root,defer};
+}
+function openFixtureMemory(root,defer){
+  const memory=createMemoryManager(root);
+  let closed=false;
+  const close=()=>{if(!closed){memory.close();closed=true;}};
+  defer(close);
+  return {memory,close};
 }
 function directResult(status="completed",tool=ADD_MEMBER){
   return {status,answer:privateText,events:[{name:tool,status:status==="completed"?"succeeded":status}]};
 }
 function memoryFixture(t){
-  const root=temp(t);
-  const memory=createMemoryManager(root);
-  t.after(()=>memory.close());
+  const {root,defer}=temp(t);
+  const {memory}=openFixtureMemory(root,defer);
   return {root,memory};
 }
 function runtimeFixture(t){
-  const root=temp(t),assistantRoot=path.join(root,"assistant"),whatsappRoot=path.join(root,"wa");
+  const {root,defer}=temp(t),assistantRoot=path.join(root,"assistant"),whatsappRoot=path.join(root,"wa");
   fs.mkdirSync(assistantRoot);fs.mkdirSync(whatsappRoot);
   fs.writeFileSync(path.join(whatsappRoot,"package.json"),"{}");
   fs.writeFileSync(path.join(whatsappRoot,"server.js"),"// fixture");
-  const store=createStore(path.join(root,"legacy")),memory=createMemoryManager(path.join(root,"memory"));
-  t.after(()=>memory.close());
+  const store=createStore(path.join(root,"legacy"));
+  const {memory}=openFixtureMemory(path.join(root,"memory"),defer);
   let adds=0;
   const uiFactory=()=>({
     open:async()=>{},waitForGroup:async()=>{},prepareMember:async()=>({ready:true,selected:1,before:1,control:"NAMED_ADD"}),
@@ -50,18 +72,28 @@ function runtimeFixture(t){
     seen.push(messages[0].content);
     return JSON.stringify({type:"tool",name:ADD_MEMBER,arguments:{groupName}});
   };
-  return {runtime:{provider:"mock",store,memory,registry,chat},memory,seen,get adds(){return adds;}};
+  return {runtime:{provider:"mock",store,memory,registry,chat},memory,seen,defer,get adds(){return adds;}};
 }
 
+test("memory fixture teardown closes HTTP and SQLite before deleting files, even on disposal failure",async()=>{
+  const order=[],stack=[
+    ()=>{order.push("remove files");},
+    ()=>{order.push("close SQLite");},
+    ()=>{order.push("close HTTP");throw Error("synthetic cleanup failure");}
+  ];
+  await assert.rejects(()=>drainCleanup(stack),AggregateError);
+  assert.deepEqual(order,["close HTTP","close SQLite","remove files"]);
+});
 mt("SQLite persists structured task, conversation, workflow and tool knowledge across reopen", t=>{
-  const root=temp(t);
-  let m=createMemoryManager(root);
+  const {root,defer}=temp(t);
+  const first=openFixtureMemory(root,defer);
+  let m=first.memory;
   const result=directResult();
   const trace=memberTrace.map(step=>({tool:ADD_MEMBER,step}));
   m.recordTask({result,trace,task:groupName+" "+privateText,verifiedGroup:{tool:ADD_MEMBER,groupName}});
   m.recordTask({result,trace});
-  m.close();
-  m=createMemoryManager(root);
+  first.close();
+  m=openFixtureMemory(root,defer).memory;
   const view=m.summary();
   assert.deepEqual(view.counts,{tasks:2,turns:2,workflows:1,errors:0,knowledge:1});
   assert.equal(view.workflows[0].successes,2);
@@ -70,7 +102,6 @@ mt("SQLite persists structured task, conversation, workflow and tool knowledge a
   const data=fs.readFileSync(path.join(root,"memory.sqlite"));
   assert.equal(data.includes(Buffer.from(privateText)),false);
   assert.equal(data.includes(Buffer.from(groupName)),false);
-  m.close();
 });
 
 mt("memory stores only recognized events/checkpoints; failures, denials and unverified tasks never become workflows", t=>{
@@ -149,13 +180,34 @@ mt("memory context never includes raw prompts, provider answers, disabled tools 
 
 mt("dashboard memory endpoints require token, same origin, explicit confirmation and no running task",async t=>{
   const f=runtimeFixture(t);
-  const server=createDashboard(f.runtime);
-  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
-  t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+  // A failed assertion must not leave a two-minute approval timer or
+  // HTTP listener alive and stall the entire npm test command.
+  const server=createDashboard(f.runtime,{approvalTimeoutMs:3000});
+  f.defer(()=>new Promise((resolve,reject)=>{
+    if(!server.listening)return resolve();
+    server.close(error=>error?reject(error):resolve());
+    server.closeAllConnections();
+  }));
+  await new Promise((resolve,reject)=>{
+    server.once("error",reject);
+    server.listen(0,"127.0.0.1",()=>{server.removeListener("error",reject);resolve();});
+  });
   const base="http://127.0.0.1:"+server.address().port;
   const html=await (await fetch(base)).text();
   const token=html.match(/name="agent-token" content="([a-f0-9]+)"/)[1];
   const api=(endpoint,payload,headers={})=>fetch(base+endpoint,{headers:{"x-agent-token":token,...headers,...(payload===undefined?{}:{"Content-Type":"application/json"})},...(payload===undefined?{}:{method:"POST",body:JSON.stringify(payload)})});
+  f.defer(async()=>{
+    if(!server.listening)return;
+    const state=await (await api("/api/state")).json();
+    if(!state.active||state.active.result)return;
+    await api("/api/cancel",{taskId:state.active.id});
+    for(let n=0;n<100;n++){
+      const current=await (await api("/api/state")).json();
+      if(current.active?.result)return;
+      await new Promise(r=>setTimeout(r,15));
+    }
+    throw Error("Pending dashboard fixture did not finish after cancellation.");
+  });
   assert.equal((await fetch(base+"/api/state")).status,403);
   assert.equal((await api("/api/memory/preferences",{language:"english",rememberGroup:true},{origin:"https://example.com"})).status,403);
   assert.equal((await api("/api/memory/preferences",{language:"english",rememberGroup:true})).status,200);
