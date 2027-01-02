@@ -9,9 +9,10 @@ async function chat(messages, options = {}) {
   }
 
   const response = await fetch(
-    "https://api.x.ai/v1/chat/completions",
+    "https://api.groq.com/openai/v1/chat/completions",
     {
       method: "POST",
+      signal: AbortSignal.timeout(40000),
       headers: {
         "Authorization": `Bearer ${key}`,
         "Content-Type": "application/json"
@@ -30,7 +31,7 @@ async function chat(messages, options = {}) {
   if (!response.ok) {
     const message =
       data?.error?.message ||
-      `xAI API error ${response.status}`;
+      `Groq API error ${response.status}`;
 
     throw new Error(message);
   }

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="agent-token" content="__AGENT_TOKEN__">
+<title>Combined Agent</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header><div><h1>Combined Agent</h1><p>Local coding, approved WhatsApp actions and property workflows</p></div><div class="status"><span class="dot"></span><span id="provider">Connecting…</span></div></header>
+<main>
+<section class="workspace">
+  <div class="card">
+    <h2>New task</h2>
+    <form id="task-form">
+      <label for="task">What should the agent do?</label>
+      <textarea id="task" maxlength="3000" rows="5" placeholder="Check both projects and suggest improvements…" required></textarea>
+      <p class="muted">Use authorized information only. Do not enter contacts, credentials or private messages.</p>
+      <div id="local-member-fields" hidden>
+        <label for="local-member-name">Optional: automatically select one contact (local only)</label>
+        <input id="local-member-name" type="text" maxlength="80" autocomplete="off" placeholder="Exact saved WhatsApp display name">
+        <label class="memory-check"><input type="checkbox" id="local-member-consent"> This person explicitly agreed to join the requested group.</label>
+        <p class="muted">Do not put contact names in the task prompt. This name is used locally only for the current task and approvals, not saved in agent memory or sent to the AI provider.</p>
+      </div>
+      <div class="actions"><button type="submit" id="run">Run agent</button><button type="button" id="cancel" class="secondary" hidden>Cancel task</button></div>
+    </form>
+    <div id="error" role="alert" class="error" hidden></div>
+  </div>
+  <div class="card" id="approval" hidden aria-live="polite">
+    <h2>Approval required</h2><p id="approval-description"></p><pre id="approval-data"></pre>
+    <div class="actions"><button id="approve">Approve this action</button><button id="deny" class="secondary">Deny</button></div>
+  </div>
+  <div class="card"><div class="row"><h2>Current task</h2><span id="task-status" class="tag">Ready</span></div>
+    <h3>Plan</h3><ol id="plan"><li class="muted">No active plan</li></ol>
+    <h3>Tools</h3><ul id="events"><li class="muted">No tool calls</li></ul>
+    <h3>Result</h3><pre id="result" class="answer">Run a task to get started.</pre>
+  </div>
+</section>
+<aside>
+  <div class="card"><h2>Available tools</h2><ul id="tools" class="compact"></ul></div>
+  <div class="card"><h2>Recent tasks</h2><div id="history" class="records"></div></div>
+</aside>
+<section class="card full" id="memory-card">
+  <div class="row"><h2>Agent memory</h2><span class="tag" id="memory-status">Off</span></div>
+  <p class="muted" id="memory-note">Enable local experience memory to save verified workflow steps and task outcomes.</p>
+  <div id="memory-content" hidden>
+    <div class="memory-counts" id="memory-counts"></div>
+    <div class="memory-columns">
+      <div><h3>Learned workflows</h3><div id="memory-workflows" class="records"></div></div>
+      <div><h3>Remembered errors</h3><div id="memory-errors" class="records"></div></div>
+    </div>
+    <h3>Learned tool experience</h3><div id="memory-knowledge" class="records tiles"></div>
+    <form id="memory-form" class="memory-settings">
+      <h3>Conversation and knowledge preferences</h3>
+      <label for="memory-language">Preferred answer language</label>
+      <select id="memory-language"><option value="auto">Automatic</option><option value="roman_urdu">Roman Urdu</option><option value="english">English</option><option value="urdu">Urdu</option></select>
+      <label class="memory-check"><input type="checkbox" id="memory-remember-group"> Remember the name of the last verified group</label>
+      <p class="muted">Only enable for non-sensitive group names. If you later say “same group”, the remembered name may be sent to the configured AI provider. A new action still requires approval.</p>
+      <p id="memory-last-group" class="muted"></p>
+      <div class="actions"><button type="submit" id="memory-save">Save preferences</button><button type="button" class="secondary" id="memory-clear">Clear experience memory</button></div>
+      <p id="memory-feedback" role="status" class="muted"></p>
+    </form>
+  </div>
+</section>
+<section class="card full"><h2>Property inventory drafts</h2><p class="muted">Unverified, private drafts — not published listings.</p><div id="listings" class="records tiles"></div></section>
+<section class="card full"><h2>Saved workflow drafts</h2><div id="drafts" class="records tiles"></div></section>
+</main>
+<footer>WhatsApp group creation and management require explicit enablement and action approvals. Invite links are local only. No automatic contact extraction, bulk adding, publishing or message sends.</footer>
+</body></html>

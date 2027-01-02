@@ -11,3 +11,6 @@ data/logs/
 *.before-*
 *.syntax-backup
 test-groq.js
+
+# Combined agent local private state
+data/agent/

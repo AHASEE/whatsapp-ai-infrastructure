@@ -10,7 +10,7 @@ const { spawn } = require("child_process");
 
 const { PROJECT_ROOT, MODEL, PROVIDER } = require("./config");
 const { scanProject, loadContext } = require("./scanner");
-const { saveProposal, listProposals, applyProposal } = require("./proposals");
+const { saveProposal, listProposals, applyProposal, safeTarget } = require("./proposals");
 
 // Select AI provider
 const { chat } = PROVIDER === "gemini"
@@ -271,6 +271,7 @@ async function main() {
 
       if (input.startsWith("/apply ")) {
         const id = input.slice(7).trim();
+        if (!/^[a-f0-9]{8}$/i.test(id)) throw new Error("Invalid proposal ID.");
 
         const proposalPath = path.join(
           __dirname,
@@ -313,7 +314,7 @@ async function main() {
 
       if (input.startsWith("/propose ")) {
         const relative = input.slice(9).trim();
-        const full = path.resolve(PROJECT_ROOT, relative);
+        const full = safeTarget(relative);
         const rel = path.relative(PROJECT_ROOT, full);
 
         if (
