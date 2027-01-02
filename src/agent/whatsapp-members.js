@@ -2,6 +2,8 @@
 
 const {setTimeout:delay}=require("node:timers/promises");
 const {groupArgs}=require("./whatsapp-group");
+const {validateLocalMember}=require("./local-member");
+const {selectExactMember,tokenMatchesTarget}=require("./member-selection");
 
 const ADD_MEMBER="add_whatsapp_group_member";
 const PICKER_HEADING=/^(?:add group members|add members|add participants)$/i;
@@ -21,12 +23,13 @@ function checkAbort(signal){if(signal?.aborted)throw Error("Cancelled.");}
 function result(status,message){return {status,message};}
 function validCount(n){return Number.isInteger(n)&&n>=1&&n<=999999;}
 
-async function runMemberAddition({groupName,ui,signal,requestApproval,onProgress=()=>{},onCheckpoint=()=>{}}){
+async function runMemberAddition({groupName,ui,signal,requestApproval,onProgress=()=>{},onCheckpoint=()=>{},localMember=null}){
   let stage="OPEN",mayHaveSubmitted=false;
   const uncertain=()=>result("unverified","Add may have been submitted for "+groupName+
     ". A one-member increase was not confirmed. If WhatsApp shows another confirmation, review it manually; otherwise check Group info before another task. The agent will not retry.");
   try{
     ({groupName}=groupArgs({groupName}));
+    localMember=validateLocalMember(localMember);
     checkAbort(signal);
     onProgress("Opening your authorized WhatsApp session.");
     await ui.open(signal);
@@ -37,15 +40,16 @@ async function runMemberAddition({groupName,ui,signal,requestApproval,onProgress
     checkAbort(signal);
     onCheckpoint("exact_group_context_confirmed");
     stage="MEMBER_PICKER";
-    const prepared=await ui.prepareMember(groupName,signal,onProgress);
+    const prepared=await ui.prepareMember(groupName,signal,onProgress,localMember?.displayName??null);
     checkAbort(signal);
-    if(prepared?.ready!==true||prepared.selected!==1||!validCount(prepared.before)||!CONTROL_TYPES.includes(prepared.control))throw Error("Invalid preparation.");
+    if(prepared?.ready!==true||prepared.selected!==1||!validCount(prepared.before)||!CONTROL_TYPES.includes(prepared.control)||(localMember&&prepared.autoSelected!==true))throw Error("Invalid preparation.");
     onCheckpoint("single_selection_prepared");
+    if(localMember)onCheckpoint("exact_contact_selected_locally");
     stage="APPROVAL";
     onProgress("Review the exact group and the one selected participant in WhatsApp. Do not click Add yourself. Return to the dashboard for approval.");
     const approved=await requestApproval({
       name:ADD_MEMBER,
-      arguments:{groupName,action:"add_one_member",selectedCount:1,selection:"manually selected in WhatsApp",control:prepared.control},
+      arguments:{groupName,action:"add_one_member",selectedCount:1,selection:localMember?"exact local contact selected automatically":"manually selected in WhatsApp",...(localMember?{localContactName:localMember.displayName}:{}),control:prepared.control},
       description:"Approve only if the exact selected person explicitly agreed to join this exact group and you are authorized to add them. The agent will click the verified Add control once. No contacts, chat contents, or phone numbers are returned to the AI provider."
     });
     checkAbort(signal);
@@ -250,12 +254,12 @@ function createMemberControls({getPage,sameGroup,checkGroup,checkOrigin,infoHead
         saved.parentText===now.parentElement?.innerText,token);
     }finally{await token.dispose().catch(()=>{});}
     const sameButton=await current.control.evaluate((el,previous)=>el===previous&&el.isConnected,pinned.control,{timeout:1000});
-    if(!unchanged||!sameButton)throw Error("Selection changed.");
+    if(!unchanged||!sameButton||(pinned.target&&!await tokenMatchesTarget(current.token,pinned.target)))throw Error("Selection changed.");
     checkOrigin(signal);
     return current;
   }
   return {
-    async prepareMember(name,signal,onProgress){
+    async prepareMember(name,signal,onProgress,target=null){
       if(recovery)onProgress("Checking the exact Group info and its member count before opening Add members.");
       initialCount=await memberCount(name,signal);
       if(!validCount(initialCount)){
@@ -266,15 +270,23 @@ function createMemberControls({getPage,sameGroup,checkGroup,checkOrigin,infoHead
       if(recovery){
         if(!await openLearnedPicker(name,signal,onProgress))return {ready:false};
       }else await openPicker(name,signal);
-      onProgress("In WhatsApp, open Add members if needed and select exactly one person who agreed to join this group. Do not click Add, Next or the checkmark. Waiting for a verified single selection.");
-      const ready=await waitFor(async()=>{await sameGroup(name,signal);return preparedPicker();},signal,300000);
+      let ready;
+      if(target){
+        onProgress("Searching for the exact locally supplied contact. Do not select anyone or click Add.");
+        ready=await selectExactMember({picker,preparedPicker,sameGroup,checkOrigin,oneVisible,waitFor,signal,groupName:name,target});
+        if(!ready)onProgress("Automatic selection could not be verified. No Add was clicked.");
+      }else{
+        onProgress("In WhatsApp, open Add members if needed and select exactly one person who agreed to join this group. Do not click Add, Next or the checkmark. Waiting for a verified single selection.");
+        ready=await waitFor(async()=>{await sameGroup(name,signal);return preparedPicker();},signal,300000);
+      }
       if(!ready)return {ready:false};
       pinned={
+        target,
         selection:await ready.token.evaluateHandle(el=>({element:el,label:el.getAttribute("aria-label"),title:el.getAttribute("title"),text:el.innerText,parentText:el.parentElement?.innerText}),undefined,{timeout:1000}),
         control:await ready.control.elementHandle({timeout:1000})
       };
       await checkMember(name,ready.kind,signal);
-      return {ready:true,selected:1,before:initialCount,control:ready.kind};
+      return {ready:true,selected:1,before:initialCount,control:ready.kind,...(target?{autoSelected:true}:{})};
     },
     checkMember,
     async addMember(name,kind,signal){

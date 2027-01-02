@@ -29,7 +29,8 @@ function loadRuntime(){
   const enableGroupMembers=process.env.AGENT_ENABLE_WHATSAPP_GROUP_MEMBERS==="true";
   const registry=createRegistry({assistantRoot:root,whatsappRoot:process.env.PROJECT_ROOT,store,groupRunner,managementRunner,enableGroupDescription,enableGroupMembers,enableUIRecovery});
   const {chat}=provider==="gemini"?require("../gemini"):require("../groq");
-  return {provider,store,registry,chat,memory};
+  const enableAutoMemberSelection=!!registry.add_whatsapp_group_member&&process.env.AGENT_ENABLE_WHATSAPP_AUTO_SELECT_MEMBER==="true";
+  return {provider,store,registry,chat,memory,enableAutoMemberSelection};
 }
 
 async function executeTask(runtime,options){
@@ -40,7 +41,7 @@ async function executeTask(runtime,options){
     catch{memoryError="Experience memory could not be read; task continued without remembered context.";}
   }
   try{
-    result=await runAgent({...options,chat:runtime.chat,registry:runtime.registry,providerRetries:1,memoryContext,
+    result=await runAgent({...options,chat:runtime.chat,registry:runtime.registry,providerRetries:1,memoryContext,localAutoSelectionEnabled:runtime.enableAutoMemberSelection===true,
       onCheckpoint:(tool,step)=>{
         if(runtime.memory&&trace.length<48&&checkpointAllowed(tool,step))trace.push({tool,step});
       },

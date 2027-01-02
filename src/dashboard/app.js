@@ -75,6 +75,8 @@ function render(next){
   const pending=active&&!active.result;
   el("provider").textContent=next.provider.toUpperCase()+" · local";
   el("run").disabled=!!pending||busy;
+  el("local-member-fields").hidden=next.autoMemberSelectionEnabled!==true;
+  for(const id of ["local-member-name","local-member-consent"])el(id).disabled=!!pending||busy;
   el("cancel").hidden=!pending;
   el("cancel").disabled=active?.status==="cancelling";
   el("task-status").textContent=(active?.status||"ready").replaceAll("_"," ");
@@ -84,6 +86,7 @@ function render(next){
   const approval=active?.approval;
   el("approval").hidden=!approval;
   if(approval){el("approval-description").textContent=approval.request.description;el("approval-data").textContent=JSON.stringify(approval.request.arguments,null,2);}
+  else{el("approval-description").textContent="";el("approval-data").textContent="";}
   fillList("tools",next.tools,"No tools");
   renderMemory(next.memory,pending);
   fillRecords("history",next.history,(n,r)=>{
@@ -109,7 +112,15 @@ function render(next){
 async function refresh(){try{render(await api("/api/state"));}catch(e){showError(e.message);}}
 el("task-form").addEventListener("submit",async e=>{
   e.preventDefault();if(busy)return;busy=true;el("run").disabled=true;showError("");
-  try{await api("/api/tasks",{task:el("task").value});el("task").value="";}catch(e){showError(e.message);}
+  try{
+    const payload={task:el("task").value};
+    if(state?.autoMemberSelectionEnabled&&(el("local-member-name").value.trim()||el("local-member-consent").checked)){
+      if(!el("local-member-name").value.trim()||!el("local-member-consent").checked)throw Error("Enter one exact local contact name and confirm consent.");
+      payload.localMember={displayName:el("local-member-name").value.trim(),consentConfirmed:true};
+    }
+    await api("/api/tasks",payload);el("task").value="";
+    el("local-member-name").value="";el("local-member-consent").checked=false;
+  }catch(e){showError(e.message);}
   finally{busy=false;await refresh();}
 });
 async function approval(allow){

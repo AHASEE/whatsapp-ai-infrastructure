@@ -280,6 +280,28 @@ the count is not verified, the result is unverified: review WhatsApp
 manually before initiating another task. No automatic retry or bulk-add.
 This UI adapter requires live testing against your current WhatsApp layout.
 
+### Optional: automatically select one consenting contact
+
+Stop the dashboard, enable management and member addition, then set
+`AGENT_ENABLE_WHATSAPP_AUTO_SELECT_MEMBER=true` (environment or local .env)
+and restart it. In **New task**, fill the separate local exact saved contact
+display-name field and confirm that this person opted into the intended group.
+Keep the contact name out of the AI task prompt. Example:
+
+`Add one consenting member to my existing WhatsApp group "BTK Group" using the local contact I entered.`
+
+Approve opening/searching the group. The agent searches in the verified
+Add members picker, selects only a unique exact enabled match, then verifies
+one selected chip with the exact name. Review the actual selection and approve
+the separate Add action. A missing, duplicate, replaced, disabled or unverifiable
+contact safely stops before Add. No automatic fallback to an arbitrary contact
+or retry after possible submission. If a native second confirmation appears,
+review it manually. This option uses local in-memory contact input only
+(and local approval UI), never tool arguments sent to the provider,
+persistent memory, history, or learned selector data. This is not a bulk
+import or contact extraction feature. The count check does not independently
+prove the identity of the newly added member.
+
 ## Phase 4A: local UI learning and bounded recovery
 
 Existing group navigation, the Add members picker opener and the group
@@ -405,7 +427,7 @@ memory feature itself refuses to start if SQLite support is unavailable.
 | inspect_whatsapp_group (opt-in) | Exact selected group and invite control availability | Yes |
 | get_whatsapp_group_invite_link (opt-in) | Local-only invite URL for an authorized existing group; no reset or send | Twice |
 | update_whatsapp_group_description (separate opt-in) | Exact authorized replacement description; save once and verify | Twice |
-| add_whatsapp_group_member (separate opt-in) | One manually selected, opted-in member; click once and verify count | Twice |
+| add_whatsapp_group_member (separate opt-in) | One opted-in member selected manually or by exact local input; click once and verify count | Twice |
 | read_source | Bounded allowlisted source excerpt sent to AI provider | Yes |
 | recent_task_history | Recent status, tool names and timestamps only | No |
 | save_group_invitation_draft | Local opt-in invitation draft; no send or group creation | Yes |

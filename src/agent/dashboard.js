@@ -4,6 +4,7 @@ const fs=require("node:fs");
 const path=require("node:path");
 const crypto=require("node:crypto");
 const {loadRuntime,executeTask}=require("./runtime");
+const {checkLocalMember}=require("./local-member");
 const ASSETS=path.join(__dirname,"../dashboard");
 const MAX_BODY=16000;
 
@@ -45,11 +46,11 @@ function createDashboard(runtime,{approvalTimeoutMs=120000}={}){
       timer=setTimeout(()=>finish(false),approvalTimeoutMs);
     });
   }
-  function start(task){
+  function start(task,localMember){
     const run={id:crypto.randomUUID(),status:"running",steps:[],events:[],progress:null,result:null,approval:null,controller:new AbortController()};
     active=run;
     executeTask(runtime,{
-      task,signal:run.controller.signal,
+      task,localMember,signal:run.controller.signal,
       approve:request=>approve(run,request),
       onEvent:event=>run.events.push(event),
       onPlan:steps=>{run.steps=steps;},
@@ -86,7 +87,7 @@ function createDashboard(runtime,{approvalTimeoutMs=120000}={}){
         if(runtime.memory){
           try{memory=runtime.memory.summary();}catch{memory={enabled:true,error:"Memory database unavailable."};}
         }
-        return json(200,{provider:runtime.provider,active:makeView(),tools:Object.keys(runtime.registry),memory,
+        return json(200,{provider:runtime.provider,active:makeView(),tools:Object.keys(runtime.registry),memory,autoMemberSelectionEnabled:runtime.enableAutoMemberSelection===true,
           history:runtime.store.list("tasks",20),drafts:runtime.store.list("drafts",20),listings:runtime.store.list("listings",30)});
       }
       if(req.method==="POST"&&["/api/memory/preferences","/api/memory/clear"].includes(pathname)){
@@ -107,7 +108,10 @@ function createDashboard(runtime,{approvalTimeoutMs=120000}={}){
         const input=await body(req);
         if(!input||typeof input.task!=="string"||!input.task.trim()||input.task.length>3000)return json(400,{error:"Task must be 1–3000 characters."});
         if(active&&!active.result)return json(409,{error:"A task is already running."});
-        return json(202,{id:start(input.task.trim())});
+        let localMember;
+        try{localMember=checkLocalMember(input.localMember,runtime.enableAutoMemberSelection===true,input.task);}
+        catch(error){return json(400,{error:error.message});}
+        return json(202,{id:start(input.task.trim(),localMember)});
       }
       if(req.method==="POST"&&pathname==="/api/approval"){
         const input=await body(req);

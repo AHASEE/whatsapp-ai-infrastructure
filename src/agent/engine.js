@@ -1,6 +1,8 @@
 "use strict";
 
 const {GROUP_TOOLS,taskContainsName,referenceToGroup}=require("./memory");
+const {checkLocalMember}=require("./local-member");
+const MEMBER_TOOL="add_whatsapp_group_member";
 
 const MAX_STEPS = 8;
 const MAX_RESPONSE_CHARS = 20000;
@@ -45,7 +47,7 @@ function withTimeout(promise, ms) {
   ]).finally(() => clearTimeout(timer));
 }
 
-function systemPrompt(registry,memoryContext) {
+function systemPrompt(registry,memoryContext,localAutoSelection) {
   const catalog = Object.entries(registry).map(([name, value]) => ({
     name, description: value.description, arguments: value.schema,
     requiresApproval: value.requiresApproval
@@ -55,7 +57,8 @@ function systemPrompt(registry,memoryContext) {
     "Choose only the listed tools. Use the minimum number of calls necessary, then answer in the user's language.",
     "You can inspect approved source files, report readiness, and where listed save local drafts or search authorized local inventory. Only when create_whatsapp_group is listed, you may request an interactive group wizard with the exact requested group name. The user manually selects opted-in participants and approves again before the host clicks Create once. When listed, inspect_whatsapp_group and get_whatsapp_group_invite_link require the exact existing group name, search for a unique match and open Group info locally; if navigation is ambiguous the user selects the authorized group manually; the invite link is a local terminal output requiring a second approval.",
     "Only when update_whatsapp_group_description is listed and the user explicitly asks to replace a particular group's description, pass the exact existing group name and exact replacement plain-text description supplied by the user. If either is missing, clarify rather than inventing it. The host prepares an unsaved draft, asks for a separate approval, saves at most once and verifies the stored value. Do not claim any update until the terminal host result. Do not ask for contact details or invite URLs in the task, never send or distribute links, and never reset them. Other group names, permissions or settings, messages, contact extraction, bulk adding, commands and source edits are not allowed.",
-    "Only if add_whatsapp_group_member is listed and the user explicitly requests adding one consenting person to a particular existing group, use the exact user-provided groupName only. Ask for the exact group if missing. The user selects exactly one person locally in WhatsApp, then separately approves the Add click. Never request or pass contact names, numbers or lists, never select contacts automatically, never add multiple people, never repeat the tool, and never claim success independently of its terminal host result.",
+    "Only if add_whatsapp_group_member is listed and the user explicitly requests adding one consenting person to a particular existing group, use the exact user-provided groupName only. Ask for the exact group if missing. The host uses manual local selection by default, or may search and select one exact consenting contact provided only through a separate local dashboard input. Never request or pass contact names, numbers or lists, never add multiple people, never repeat the tool, and never claim success independently of its terminal host result.",
+    ...(localAutoSelection?["One consenting contact was supplied privately to the host. For this task use only add_whatsapp_group_member (or clarify the group). Do not ask for the contact name. The host searches and selects the exact supplied contact, with separate final approval."]:[]),
     "Do not invent property details; unknown numbers must be null. Only save explicit user-provided listing details, as an unverified local draft. All saved drafts are local and not published.",
     "For multi-step tasks, optionally return one short plan using {\"type\":\"plan\",\"steps\":[\"inspect source\",\"save review\"]} before calling tools. Give a brief task plan, not private reasoning.",
     "Never request hidden numbers, contact lists, credentials, private messages, unauthorized access, or evasion.",
@@ -78,15 +81,17 @@ function systemPrompt(registry,memoryContext) {
  * but the host owns the permission gate, invocation and completion status.
  */
 async function runAgent({ task, chat, registry, approve = async () => false,
-  onEvent = () => {}, onPlan = () => {}, onProgress = () => {}, maxSteps = MAX_STEPS, timeoutMs = 45000, signal, providerRetries = 0, memoryContext=null, onCheckpoint=()=>{}, onVerifiedAction=()=>{} }) {
+  onEvent = () => {}, onPlan = () => {}, onProgress = () => {}, maxSteps = MAX_STEPS, timeoutMs = 45000, signal, providerRetries = 0, memoryContext=null, localMember=null, localAutoSelectionEnabled=false, onCheckpoint=()=>{}, onVerifiedAction=()=>{} }) {
   if (typeof task !== "string" || !task.trim() || task.length > 3000) {
     throw new Error("Task must be 1–3000 characters.");
   }
   if (typeof chat !== "function" || !isObject(registry)) throw new Error("Agent configuration is invalid.");
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 8) throw new Error("Invalid step limit.");
   if(memoryContext&&(!isObject(memoryContext)||JSON.stringify(memoryContext).length>8000))throw Error("Invalid memory context.");
+  localMember=checkLocalMember(localMember,localAutoSelectionEnabled,task);
+  if(localMember&&!Object.hasOwn(registry,MEMBER_TOOL))throw Error("Member tool unavailable.");
   const messages = [
-    { role: "system", content: systemPrompt(registry,memoryContext) },
+    { role: "system", content: systemPrompt(registry,memoryContext,!!localMember) },
     { role: "user", content: task.trim() }
   ];
   if (![0,1].includes(providerRetries)) throw new Error("Invalid retry limit.");
@@ -131,6 +136,7 @@ async function runAgent({ task, chat, registry, approve = async () => false,
       record("unknown_tool", "blocked");
       return finish("blocked", "Unknown tool rejected.");
     }
+    if(localMember&&name!==MEMBER_TOOL)return finish("blocked","The local contact input is restricted to one member-addition task.");
     const tool = registry[name];
     let args;
     try { args = tool.validate(decision.arguments); }
@@ -139,8 +145,8 @@ async function runAgent({ task, chat, registry, approve = async () => false,
       return finish("blocked", "Invalid tool arguments rejected.");
     }
     // The optional memory context must never silently choose a live group.
-    if(memoryContext&&GROUP_TOOLS.has(name)&&!taskContainsName(task,args.groupName)&&
-      !(referenceToGroup(task)&&memoryContext.rememberedGroup===args.groupName&&typeof args.groupName==="string")){
+    if((memoryContext||localMember)&&GROUP_TOOLS.has(name)&&!taskContainsName(task,args.groupName)&&
+      !(referenceToGroup(task)&&memoryContext?.rememberedGroup===args.groupName&&typeof args.groupName==="string")){
       record(name,"blocked");
       return finish("needs_input","Please specify the exact existing or new group name, or explicitly refer to the verified remembered group. No action was taken.");
     }
@@ -152,7 +158,10 @@ async function runAgent({ task, chat, registry, approve = async () => false,
     seen.add(key);
     if (tool.requiresApproval) {
       let allowed = false;
-      try { allowed = (await approve({ name, arguments: args, description: tool.approvalMessage })) === true; }
+      try { allowed = (await approve({ name,
+        arguments:localMember?{...args,localContactName:localMember.displayName,selection:"automatic exact local contact"}:args,
+        description:localMember?"Open the exact group and search/select the locally supplied consenting contact. A separate final approval is required before Add.":tool.approvalMessage
+      })) === true; }
       catch { /* Approval is fail-closed. */ }
       if (signal?.aborted) return finish("cancelled", "Task cancelled. No further tools executed.");
       if (!allowed) {
@@ -165,6 +174,7 @@ async function runAgent({ task, chat, registry, approve = async () => false,
     try {
       const value = await tool.execute(args, {
         signal,
+        ...(localMember?{localMember}:{}),
         onProgress,
         onCheckpoint: step=>{try{onCheckpoint(name,step);}catch{/* Optional memory must not break the task. */}},
         requestApproval: async request => {

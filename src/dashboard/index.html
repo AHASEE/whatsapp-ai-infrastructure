@@ -13,6 +13,12 @@
       <label for="task">What should the agent do?</label>
       <textarea id="task" maxlength="3000" rows="5" placeholder="Check both projects and suggest improvements…" required></textarea>
       <p class="muted">Use authorized information only. Do not enter contacts, credentials or private messages.</p>
+      <div id="local-member-fields" hidden>
+        <label for="local-member-name">Optional: automatically select one contact (local only)</label>
+        <input id="local-member-name" type="text" maxlength="80" autocomplete="off" placeholder="Exact saved WhatsApp display name">
+        <label class="memory-check"><input type="checkbox" id="local-member-consent"> This person explicitly agreed to join the requested group.</label>
+        <p class="muted">Do not put contact names in the task prompt. This name is used locally only for the current task and approvals, not saved in agent memory or sent to the AI provider.</p>
+      </div>
       <div class="actions"><button type="submit" id="run">Run agent</button><button type="button" id="cancel" class="secondary" hidden>Cancel task</button></div>
     </form>
     <div id="error" role="alert" class="error" hidden></div>

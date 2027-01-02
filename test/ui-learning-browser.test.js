@@ -39,6 +39,9 @@ document.querySelector("input").addEventListener("input",e=>{
         picker.setAttribute("role","dialog");picker.style.width="330px";
         picker.innerHTML='<h2>Add group members</h2><input type="text" placeholder="Find a participant"><button id="choose">Fixture person</button><div aria-label="Selected members"></div><p id="selected">0 selected</p><button id="submit" disabled>Add</button>';
         document.body.append(picker);
+        picker.querySelector("input").addEventListener("input",e=>{
+          picker.querySelector("#choose").hidden=e.target.value!=="Fixture person";
+        });
         picker.querySelector("#choose").onclick=()=>{
           picker.querySelector("#selected").innerText="1 selected";
           picker.querySelector('[aria-label="Selected members"]').innerHTML='<button aria-label="Remove selected Fixture person">Remove</button>';
@@ -54,13 +57,13 @@ document.querySelector("input").addEventListener("input",e=>{
 });
 </script></body></html>`;
 
-test("real local Chrome fixture: navigation learns and one approved fixture member submission verifies", {timeout:45000},async t=>{
+for(const automatic of [false,true])test("real local Chrome fixture: "+(automatic?"automatic exact selection":"manual selection")+" and one approved member submission verifies", {timeout:45000},async t=>{
   const {chromium}=loadPlaywright();
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"agent-ui-browser-"));
-  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+
   const browser=await chromium.launch(process.env.AGENT_UI_TEST_BROWSER?
     {executablePath:process.env.AGENT_UI_TEST_BROWSER,headless:true}:{channel:"chrome",headless:true});
-  t.after(()=>browser.close());
+  t.after(async()=>{try{await browser.close();}finally{fs.rmSync(root,{recursive:true,force:true});}});
   const page=await browser.newPage({viewport:{width:1100,height:800}});
   // Intercept every request before navigation; nothing reaches WhatsApp.
   await page.route("**/*",route=>route.request().url()==="https://web.whatsapp.com/"&&route.request().resourceType()==="document"
@@ -73,9 +76,9 @@ test("real local Chrome fixture: navigation learns and one approved fixture memb
   }));
   let selecting=false,approvals=0;
   const controller=new AbortController();
-  const result=await runManagement({action:ADD_MEMBER,groupName:"Fixture Group",ui,signal:controller.signal,
+  const result=await runManagement({action:ADD_MEMBER,groupName:"Fixture Group",ui,signal:controller.signal,localMember:automatic?{displayName:"Fixture person",consentConfirmed:true}:null,
     onProgress:message=>{
-      if(message.startsWith("In WhatsApp, open Add members")&&!selecting){
+      if(!automatic&&message.startsWith("In WhatsApp, open Add members")&&!selecting){
         selecting=true;
         page.getByRole("button",{name:"Fixture person",exact:true}).click({timeout:5000}).catch(()=>controller.abort());
       }
@@ -83,6 +86,7 @@ test("real local Chrome fixture: navigation learns and one approved fixture memb
     requestApproval:async approval=>{
       approvals++;
       assert.equal(approval.arguments.selectedCount,1);
+      if(automatic)assert.equal(approval.arguments.localContactName,"Fixture person");
       assert.equal(await page.locator("#memberCount").innerText(),"Group · 1 member");
       return true;
     }

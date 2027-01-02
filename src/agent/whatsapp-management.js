@@ -46,8 +46,8 @@ function normalizeInvite(value) {
   return value.trim().split("?")[0];
 }
 
-async function runManagement({ action, groupName, description, ui, signal, requestApproval, onProgress=()=>{}, onCheckpoint=()=>{} }) {
-  if(action===ADD_MEMBER)return runMemberAddition({groupName,ui,signal,requestApproval,onProgress,onCheckpoint});
+async function runManagement({ action, groupName, description, ui, signal, requestApproval, onProgress=()=>{}, onCheckpoint=()=>{}, localMember=null }) {
+  if(action===ADD_MEMBER)return runMemberAddition({groupName,ui,signal,requestApproval,onProgress,onCheckpoint,localMember});
   if(action===DESCRIPTION)return runDescriptionUpdate({groupName,description,ui,signal,requestApproval,onProgress,onCheckpoint});
   let stage = "OPEN";
   try {
@@ -601,7 +601,7 @@ function addManagementTools(registry,runner,enableGroupDescription=false,enableG
   }
   if(enableGroupMembers===true){
     registry[ADD_MEMBER]={
-      description:"Add exactly one consenting person to an exact existing group the user is authorized to manage. The user manually selects that person locally in WhatsApp; a separate final approval is required before a single Add click. Verify only the numeric group member count, never read or collect contact lists or messages. Terminal, no retry.",
+      description:"Add exactly one consenting person to an exact existing group the user is authorized to manage. The person is manually selected locally or selected by the host using an explicitly supplied local-only exact contact name; a separate final approval is required before a single Add click. Verify only the numeric group member count, never read or collect contact lists or messages. Terminal, no retry.",
       schema:{groupName:"exact user-requested existing group name, 1–80 characters; no contact details"},
       requiresApproval:true,
       approvalMessage:"Open the exact existing group and its local Add members picker. Select exactly one person who explicitly agreed to join. A separate approval is required before the agent clicks Add.",

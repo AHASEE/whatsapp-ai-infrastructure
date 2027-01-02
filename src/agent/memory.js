@@ -19,7 +19,7 @@ const CHECKPOINTS={
   create_whatsapp_group:["browser_opened","group_form_prepared","form_rechecked_after_approval","group_header_verified"],
   inspect_whatsapp_group:["browser_opened","exact_group_context_confirmed"],
   get_whatsapp_group_invite_link:["browser_opened","exact_group_context_confirmed","invite_access_approved","invite_link_verified_locally"],
-  add_whatsapp_group_member:["browser_opened","exact_group_context_confirmed","single_selection_prepared","selection_rechecked_after_approval","member_count_increase_verified"],
+  add_whatsapp_group_member:["browser_opened","exact_group_context_confirmed","single_selection_prepared","exact_contact_selected_locally","selection_rechecked_after_approval","member_count_increase_verified"],
   update_whatsapp_group_description:["browser_opened","exact_group_context_confirmed","description_draft_prepared","description_already_matches","description_rechecked_after_approval","stored_description_verified"]
 };
 const ERROR_CODES=new Set(("OPEN GROUP_SELECTION SEARCH_FIELD SEARCH_RESULTS SEARCH_AMBIGUOUS SEARCH_CHANGED SEARCH_EMPTY SEARCH_REPLACED GROUP_HEADER GROUP_INFO_CONTROL GROUP_INFO_CLICK GROUP_INFO GROUP_CHANGED INVITE_PANEL INVITE_LINK APPROVAL DESCRIPTION_EDITOR DESCRIPTION_INPUT DESCRIPTION_CHANGED MEMBER_PICKER SELECTION_CHANGED PLAYWRIGHT_MISSING PROFILE_ERROR CHROME_START WHATSAPP_LOAD PAGE_CHANGED WHATS_NEW_POPUP LOGIN_OR_NEW_CHAT GROUP_ALREADY_ACTIVE NEW_CHAT_CONTROL NEW_GROUP_CONTROL GROUP_FORM GROUP_NAME CREATE_CONTROL FORM_CHANGED WIZARD PREPARE PRECLICK_FORM_CHANGED PRECLICK_CREATE_CONTROL").split(" "));
