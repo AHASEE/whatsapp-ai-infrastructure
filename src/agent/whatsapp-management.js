@@ -4,6 +4,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { groupArgs, createManagementSession } = require("./whatsapp-group");
 const { DESCRIPTION,descriptionArgs,runDescriptionUpdate,createDescriptionControls } = require("./whatsapp-description");
 
+const {createUIRecovery}=require("./ui-learning");
 const { ADD_MEMBER,runMemberAddition,createMemberControls } = require("./whatsapp-members");
 
 const INSPECT = "inspect_whatsapp_group";
@@ -105,7 +106,8 @@ async function oneVisible(locator) {
 }
 function createManagementUI(options, sessionFactory=createManagementSession) {
   const session = sessionFactory(options);
-  let page,searchAnchor=null,searchBounds=null,groupContext="info",welcomeCheck="NOT_CHECKED";
+  let page,searchAnchor=null,searchBounds=null,groupContext="info",welcomeCheck="NOT_CHECKED",lastSearchDiscovery=null;
+  const recovery=options.learningMemory?createUIRecovery({memory:options.learningMemory,checkOrigin}):null;
   const activeHeader = name => page.locator("#main header").getByText(name,{exact:true}).filter({visible:true});
   const infoHeading = () => page.getByText("Group info",{exact:true}).filter({visible:true});
   async function welcomeInviteControl() {
@@ -175,10 +177,19 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
   }
   const SEARCH_LABEL = /^(?:search|search chats|search input textbox|search or start a new chat)$/i;
   const DISTINCT_SEARCH_LABEL = /^(?:search input textbox|search or start a new chat)$/i;
-  async function findSearch() {
+  async function findSearch(signal) {
     // Restrict the generic Search name to the main chat sidebar. Other
     // search fields (messages, group members, etc.) are not valid targets.
     const side=page.locator("#side");
+    lastSearchDiscovery=null;
+    if(recovery){
+      const discovered=await recovery.discover("chat_search",side,signal);
+      if(discovered?.ambiguous)throw new ManagementError("SEARCH_FIELD");
+      if(discovered?.locator){
+        lastSearchDiscovery=discovered;
+        return discovered.locator;
+      }
+    }
     const precise=side.getByRole("textbox",{name:DISTINCT_SEARCH_LABEL})
       .or(side.getByRole("searchbox",{name:DISTINCT_SEARCH_LABEL}))
       .or(side.locator('[contenteditable="true"][aria-label="Search input textbox" i], [contenteditable="true"][title="Search input textbox" i], input[placeholder="Search or start a new chat" i]'))
@@ -232,13 +243,13 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
       value=await searchAnchor.evaluate(editorValue).catch(()=>null);
     }
     if(typeof value!=="string"){
-      search=await findSearch() || await recoverFocusedSearch();
+      search=await findSearch(signal) || await recoverFocusedSearch();
       if(!search || !await oneVisible(search))return {kind:"missing"};
       value=await search.evaluate(editorValue,undefined,{timeout:1000}).catch(()=>null);
     }else if(value===""){
       // The keyboard retry needs a fresh, recognized locator rather than
       // interacting with the stored handle or guessing a control.
-      search=await findSearch() || await recoverFocusedSearch();
+      search=await findSearch(signal) || await recoverFocusedSearch();
       if(search)value=await search.evaluate(editorValue,undefined,{timeout:1000}).catch(()=>null);
     }
     if (typeof value!=="string") return {kind:"missing"};
@@ -325,16 +336,19 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
     await header.click({position,timeout:6000});
   }
   async function autoOpenGroup(name,signal,onProgress,action) {
+    onProgress("Waiting for WhatsApp login and the main chat search field."+(recovery?" Local UI recovery is enabled.":""));
     // First wait for login, an already-open intended chat, or the exact
     // main search field. QR login remains a user action if required.
     await waitFor(async()=>{
       await session.dismissReleaseNotes(signal,onProgress);
-      return await oneVisible(activeHeader(name)) || !!(await findSearch());
+      return await oneVisible(activeHeader(name)) || !!(await findSearch(signal));
     },signal,"SEARCH_FIELD",60000);
     if (!await oneVisible(activeHeader(name))) {
-      const search=await findSearch();
+      const search=await findSearch(signal);
       if (!search) throw new ManagementError("SEARCH_FIELD");
-      onProgress("Entering the exact group name in the main WhatsApp chat search.");
+      const learnedSearch=lastSearchDiscovery;
+      onProgress("Entering the exact group name in the main WhatsApp chat search."+
+        (learnedSearch?" UI "+learnedSearch.source+" matched the search field.":""));
       checkOrigin(signal);
       searchBounds=await search.boundingBox({timeout:2000}).catch(()=>null);
       searchAnchor=await search.elementHandle({timeout:2000});
@@ -380,6 +394,9 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
         onProgress("Opening the uniquely matched existing chat.");
         await match.click({timeout:4000});
         await waitFor(()=>oneVisible(activeHeader(name)),signal,"GROUP_HEADER",15000);
+        if(learnedSearch&&recovery){
+          if(recovery.verified("chat_search",learnedSearch.descriptor))onProgress("Exact chat opened. Verified search locator recorded locally.");
+        }
       }finally{
         await searchAnchor.dispose().catch(()=>{});
         searchAnchor=null;
@@ -400,6 +417,26 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
     if (!contextReady) {
       const title=activeHeader(name);
       if (!await oneVisible(title)) throw new ManagementError("GROUP_HEADER");
+      // Recovery is scoped to the verified active conversation header.
+      // A unique semantic candidate is pinned and clicked at most once.
+      const header=page.locator("#main header").filter({visible:true});
+      const learned=recovery?await recovery.discover("group_info",header,signal):null;
+      if(learned?.ambiguous)throw new ManagementError("GROUP_INFO_CONTROL");
+      if(learned?.locator){
+        onProgress("Opening Group info using UI "+learned.source+".");
+        try{
+          await recovery.clickNavigation("group_info",header,learned,signal,()=>sameGroup(name,signal));
+        }catch{/* A navigation click may have landed; check the destination, never repeat. */}
+        try{
+          await waitFor(async()=>await confirmGroupContext(name,signal,action)&&groupContext==="info",signal,"GROUP_INFO",10000);
+          if(recovery.verified("group_info",learned.descriptor))onProgress("Group info verified; navigation locator recorded locally.");
+          await checkGroup(name,signal);
+          return;
+        }catch(error){
+          if(!signal?.aborted)recovery.failed("group_info",learned.descriptor);
+          throw error;
+        }
+      }
       const dedicated=await dedicatedGroupInfoButton(name);
       let control=dedicated;
       if(!control){
@@ -470,10 +507,28 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
         onProgress("Automatic group navigation paused ["+code+"]. "+DIAGNOSTICS[code]+
           (action===INVITE?" Direct invite check: "+welcomeCheck+".":"")+
           " In WhatsApp, select the intended group yourself and click its name/header to open Group info. Waiting for the exact group.");
-        await waitFor(async()=>{
-          await session.dismissReleaseNotes(signal,onProgress);
-          return await oneVisible(activeHeader(name)) && await confirmGroupContext(name,signal,action);
-        },signal,"GROUP_SELECTION");
+        let teaching=null,armed=false,verified=false;
+        try{
+          await waitFor(async()=>{
+            await session.dismissReleaseNotes(signal,onProgress);
+            if(!await oneVisible(activeHeader(name))){
+              if(teaching){await teaching.finish(false);teaching=null;}
+              return false;
+            }
+            if(await confirmGroupContext(name,signal,action)){
+              verified=groupContext==="info";
+              return true;
+            }
+            if(recovery&&!armed){
+              armed=true;
+              teaching=await recovery.teach("group_info",page.locator("#main header").filter({visible:true}),signal).catch(()=>null);
+              if(teaching)onProgress("Learning mode: click the intended group's Group info control in WhatsApp. Only a recognized control and verified result can be remembered.");
+            }
+            return false;
+          },signal,"GROUP_SELECTION");
+        }finally{
+          if(teaching&&await teaching.finish(verified))onProgress("Learned the manually demonstrated Group info navigation.");
+        }
       }
       await checkGroup(name,signal);
       return {inviteAvailable:action===DESCRIPTION||action===ADD_MEMBER?false:!!(await (groupContext==="welcome"?welcomeInviteControl():inviteControl()))};
@@ -516,14 +571,14 @@ function createManagementUI(options, sessionFactory=createManagementSession) {
       await sameGroup(name,signal);
       return url;
     },
-    ...createMemberControls({getPage:()=>page,sameGroup,checkGroup,checkOrigin,infoHeading,oneVisible}),
-    ...createDescriptionControls({getPage:()=>page,sameGroup,checkGroup,checkOrigin,infoHeading,oneVisible}),
+    ...createMemberControls({getPage:()=>page,sameGroup,checkGroup,checkOrigin,infoHeading,oneVisible,recovery}),
+    ...createDescriptionControls({getPage:()=>page,sameGroup,checkGroup,checkOrigin,infoHeading,oneVisible,recovery}),
     async close() { await session.close(); }
   };
 }
 
-function createManagementRunner({whatsappRoot,profileDir,uiFactory=createManagementUI}) {
-  return (action,args,host) => runManagement({action,...args,...host,ui:uiFactory({whatsappRoot,profileDir})});
+function createManagementRunner({whatsappRoot,profileDir,learningMemory,uiFactory=createManagementUI}) {
+  return (action,args,host) => runManagement({action,...args,...host,ui:uiFactory({whatsappRoot,profileDir,learningMemory})});
 }
 
 function addManagementTools(registry,runner,enableGroupDescription=false,enableGroupMembers=false) {

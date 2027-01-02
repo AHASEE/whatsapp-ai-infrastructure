@@ -89,7 +89,7 @@ async function runDescriptionUpdate({groupName,description,ui,signal,requestAppr
   }
 }
 
-function createDescriptionControls({getPage,sameGroup,checkGroup,checkOrigin,infoHeading,oneVisible}){
+function createDescriptionControls({getPage,sameGroup,checkGroup,checkOrigin,infoHeading,oneVisible,recovery}){
   const page=()=>getPage();
   async function waitFor(check,signal,timeout){
     const until=Date.now()+timeout;
@@ -197,19 +197,42 @@ function createDescriptionControls({getPage,sameGroup,checkGroup,checkOrigin,inf
     await checkGroup(name,signal);
     let current=await editor();
     if(current)return manual?current:null;
-    const control=await opener();
-    if(control){
+    const panel=recovery?await infoPanel():null;
+    const learned=panel?await recovery.discover("description_editor",panel,signal):null;
+    if(learned?.locator){
+      onProgress("Opening the description editor using UI "+learned.source+".");
       try{
-        await checkGroup(name,signal);
-        checkOrigin(signal);
-        await control.click({timeout:4000});
-      }catch{/* Navigation may still have opened the editor. Never retry the click. */}
+        await recovery.clickNavigation("description_editor",panel,learned,signal,()=>checkGroup(name,signal));
+      }catch{/* Never repeat a navigation click without verifying. */}
       current=await waitFor(async()=>{await sameGroup(name,signal);return editor();},signal,5000);
-      if(current)return current;
+      if(current){
+        if(recovery.verified("description_editor",learned.descriptor))onProgress("Description editor verified; locator recorded locally.");
+        return current;
+      }
+      recovery.failed("description_editor",learned.descriptor);
+    }else if(!learned?.ambiguous){
+      const control=await opener();
+      if(control){
+        try{
+          await checkGroup(name,signal);
+          checkOrigin(signal);
+          await control.click({timeout:4000});
+        }catch{/* Navigation may still have opened the editor. Never retry the click. */}
+        current=await waitFor(async()=>{await sameGroup(name,signal);return editor();},signal,5000);
+        if(current)return current;
+      }
     }
     if(!manual)return null;
-    onProgress("In the exact group's Group info, open Add/Edit group description only. Do not type or click Save. Waiting for the description editor and its Save control.");
-    return waitFor(async()=>{await sameGroup(name,signal);return editor();},signal,300000);
+    const teaching=panel?await recovery.teach("description_editor",panel,signal).catch(()=>null):null;
+    let verified=false;
+    try{
+      onProgress("In the exact group's Group info, open Add/Edit group description only. Do not type or click Save. Waiting for the description editor and its Save control.");
+      current=await waitFor(async()=>{await sameGroup(name,signal);return editor();},signal,300000);
+      verified=!!current;
+      return current;
+    }finally{
+      if(teaching&&await teaching.finish(verified))onProgress("Learned manually demonstrated description editor navigation.");
+    }
   }
   async function checkDescription(name,description,expectedControl,signal){
     await sameGroup(name,signal);

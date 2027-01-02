@@ -8,8 +8,9 @@
     "start": "node src/cli.js",
     "scan": "node src/cli.js --scan",
     "agent": "node src/agent-cli.js",
-    "test": "node --test test/agent.test.js test/provider.test.js test/workflows.test.js test/dashboard.test.js test/group.test.js test/group-management.test.js test/group-description.test.js test/group-members.test.js",
-    "dashboard": "node src/agent/dashboard.js"
+    "test": "node --test test/agent.test.js test/provider.test.js test/workflows.test.js test/dashboard.test.js test/group.test.js test/group-management.test.js test/group-description.test.js test/group-members.test.js test/ui-learning.test.js",
+    "dashboard": "node src/agent/dashboard.js",
+    "test:ui": "node --test test/ui-learning-browser.test.js"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",

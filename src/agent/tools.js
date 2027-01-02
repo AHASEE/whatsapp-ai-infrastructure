@@ -65,7 +65,7 @@ function sourceArgs(args) {
   return { project: args.project, file: args.file };
 }
 
-function createRegistry({ assistantRoot, whatsappRoot, store, groupRunner, managementRunner, enableGroupDescription=false, enableGroupMembers=false }) {
+function createRegistry({ assistantRoot, whatsappRoot, store, groupRunner, managementRunner, enableGroupDescription=false, enableGroupMembers=false, enableUIRecovery=false }) {
   const roots = { assistant: checkedRoot(assistantRoot), whatsapp: checkedRoot(whatsappRoot) };
   if (roots.assistant === roots.whatsapp) throw new Error("Assistant and automation roots must be different.");
   // Confirm the configured directory resembles the expected automation project.
@@ -111,6 +111,7 @@ function createRegistry({ assistantRoot, whatsappRoot, store, groupRunner, manag
         ? (groupRunner ? "interactive_group_creation_and_management" : "interactive_group_management")
         : (groupRunner ? "interactive_group_creation" : "readiness_and_planning_only"),
       liveActionsAvailable: typeof groupRunner === "function" || typeof managementRunner === "function",
+      localUIRecoveryAvailable: typeof managementRunner==="function" && enableUIRecovery===true,
       groupMemberAdditionAvailable: typeof managementRunner==="function" && enableGroupMembers===true,
       groupDescriptionUpdateAvailable: typeof managementRunner==="function" && enableGroupDescription===true,
       requirementsForFutureActions: ["authorized account", "specific action approval",

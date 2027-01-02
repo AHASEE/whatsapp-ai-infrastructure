@@ -5,6 +5,7 @@ const {createRegistry}=require("./tools");
 const {createStore}=require("./store");
 const {createGroupRunner}=require("./whatsapp-group");
 const {createManagementRunner}=require("./whatsapp-management");
+const {createLearningMemory}=require("./ui-learning");
 
 function loadRuntime(){
   const root=path.join(__dirname,"../..");
@@ -17,12 +18,14 @@ function loadRuntime(){
   const groupRunner=process.env.AGENT_ENABLE_WHATSAPP_GROUPS==="true"
     ? createGroupRunner({whatsappRoot:process.env.PROJECT_ROOT,profileDir:path.join(root,"data","agent","whatsapp-browser")})
     : undefined;
+  const enableUIRecovery=process.env.AGENT_ENABLE_WHATSAPP_SELF_HEALING==="true";
+  const learningMemory=enableUIRecovery?createLearningMemory(path.join(root,"data","agent","ui-memory.json")):undefined;
   const managementRunner=process.env.AGENT_ENABLE_WHATSAPP_MANAGEMENT==="true"
-    ? createManagementRunner({whatsappRoot:process.env.PROJECT_ROOT,profileDir:path.join(root,"data","agent","whatsapp-browser")})
+    ? createManagementRunner({whatsappRoot:process.env.PROJECT_ROOT,profileDir:path.join(root,"data","agent","whatsapp-browser"),learningMemory})
     : undefined;
   const enableGroupDescription=process.env.AGENT_ENABLE_WHATSAPP_GROUP_DESCRIPTION==="true";
   const enableGroupMembers=process.env.AGENT_ENABLE_WHATSAPP_GROUP_MEMBERS==="true";
-  const registry=createRegistry({assistantRoot:root,whatsappRoot:process.env.PROJECT_ROOT,store,groupRunner,managementRunner,enableGroupDescription,enableGroupMembers});
+  const registry=createRegistry({assistantRoot:root,whatsappRoot:process.env.PROJECT_ROOT,store,groupRunner,managementRunner,enableGroupDescription,enableGroupMembers,enableUIRecovery});
   const {chat}=provider==="gemini"?require("../gemini"):require("../groq");
   return {provider,store,registry,chat};
 }

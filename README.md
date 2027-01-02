@@ -280,6 +280,58 @@ the count is not verified, the result is unverified: review WhatsApp
 manually before initiating another task. No automatic retry or bulk-add.
 This UI adapter requires live testing against your current WhatsApp layout.
 
+## Phase 4A: local UI learning and bounded recovery
+
+Existing group navigation, the Add members picker opener and the group
+description editor opener can opt into the local UI recovery engine:
+
+```powershell
+$env:AGENT_ENABLE_WHATSAPP_MANAGEMENT="true"
+$env:AGENT_ENABLE_WHATSAPP_GROUP_MEMBERS="true"
+$env:AGENT_ENABLE_WHATSAPP_SELF_HEALING="true"
+npm run dashboard
+```
+
+Use the same exact-group task as Phase 3C. The dashboard reports waiting
+for login/search, observation versus memory, Group info, picker
+navigation, and selection. The agent learns only a verified **navigation**
+control; it never learns to select contacts or bypass approval.
+
+- The local observer examines only the relevant sidebar, exact active
+  conversation header or verified Group info panel. It recognizes
+  action-specific UI semantics (ARIA/title/placeholder, exact button text,
+  and constrained test IDs), not generated CSS classes or raw HTML.
+- Memory is written atomically to `data/agent/ui-memory.json` (ignored by
+  Git). It contains approved UI descriptors and bounded success/failure
+  counters, never group names, contact identities, input values, chats,
+  images, invitation links, or model-generated JavaScript/selectors.
+- On later runs the agent prefers a remembered descriptor **only if** it
+  still matches a unique live control; it can discover a changed semantic
+  descriptor. It records success only after verifying the destination.
+- If navigation cannot be verified, the dashboard asks for a manual click
+  in the exact verified scope. A single recognized trusted click is
+  remembered only after the expected screen opens. Arbitrary controls,
+  duplicate matches, unknown layouts and unverified actions are never
+  learned automatically.
+- Add/Save/Create submissions retain the existing action-specific
+  verification and separate approvals. A potentially dispatched action
+  is never retried. A new semantic UI layout may still require a code
+  change. This is local selector learning, not model training, a contact
+  crawler, vision inference or a self-modifying coding agent.
+
+Stop the dashboard before resetting memory (optional):
+
+```powershell
+Remove-Item .\data\agent\ui-memory.json -ErrorAction SilentlyContinue
+```
+
+`npm test` includes deterministic DOM-observer and memory tests.
+`npm run test:ui` is an optional real-Chrome fixture test that uses
+Playwright from PROJECT_ROOT and an intercepted synthetic HTML page
+(no WhatsApp account or external requests). It requires installed Chrome
+or a browser executable at `AGENT_UI_TEST_BROWSER`. Live WhatsApp layout
+testing is separate.
+
 ## Tool registry
 
 | Tool | Effect | Approval |

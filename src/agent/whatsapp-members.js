@@ -6,6 +6,7 @@ const {groupArgs}=require("./whatsapp-group");
 const ADD_MEMBER="add_whatsapp_group_member";
 const PICKER_HEADING=/^(?:add group members|add members|add participants)$/i;
 const COUNT=/^\d{1,6}\s+members?$/i;
+const COUNT_LINE=/^group\s*[·•]\s*\d{1,6}\s+members?$/i;
 const SELECTION_COUNT=/^\d{1,6}\s+(?:(?:members?|participants?|contacts?)\s+)?selected$/i;
 const ADD_LABEL=/^(?:add|add member|add members|add participant|add participants)$/i;
 const CONTROL_TYPES=["NAMED_ADD","SCOPED_CHECK_ICON"];
@@ -67,7 +68,7 @@ async function runMemberAddition({groupName,ui,signal,requestApproval,onProgress
   }
 }
 
-function createMemberControls({getPage,sameGroup,checkGroup,checkOrigin,infoHeading,oneVisible}){
+function createMemberControls({getPage,sameGroup,checkGroup,checkOrigin,infoHeading,oneVisible,recovery}){
   const page=()=>getPage();
   let pinned=null;
   let initialCount=null;
@@ -88,10 +89,12 @@ function createMemberControls({getPage,sameGroup,checkGroup,checkOrigin,infoHead
     if(!await oneVisible(h))return null;
     const title=page().getByText(name,{exact:true});
     const count=page().getByText(COUNT);
+    const summary=recovery?page().getByText(COUNT_LINE):null;
     // Only a bounded ancestor of the verified Group info heading that
     // contains the exact group title and numeric member count.
-    const candidates=h.locator('xpath=ancestor::*[self::div or self::section or self::aside or @role="dialog"]')
-      .filter({has:title}).filter({has:count}).filter({visible:true});
+    const ancestors=h.locator('xpath=ancestor::*[self::div or self::section or self::aside or @role="dialog"]').filter({has:title});
+    let candidates=ancestors.filter({has:count}).filter({visible:true});
+    if(recovery&&!await candidates.count())candidates=ancestors.filter({has:summary}).filter({visible:true});
     if(!await candidates.count())return null;
     const panel=candidates.last();
     const box=await panel.boundingBox({timeout:1000}).catch(()=>null);
@@ -103,11 +106,12 @@ function createMemberControls({getPage,sameGroup,checkGroup,checkOrigin,infoHead
     await checkGroup(name,signal);
     const panel=await infoPanel(name);
     if(!panel)return null;
-    const count=visible(panel.getByText(COUNT));
+    let count=visible(panel.getByText(COUNT));
+    if(recovery&&!await count.count())count=visible(panel.getByText(COUNT_LINE));
     if(!await oneVisible(count))return null;
     // Return only the numeric count, not the member list or names.
     const n=await count.evaluate(el=>{
-      const match=el.innerText.trim().match(/^(\d{1,6})\s+members?$/i);
+      const match=el.innerText.trim().match(/^(?:group\s*[·•]\s*)?(\d{1,6})\s+members?$/i);
       return match?Number(match[1]):null;
     },undefined,{timeout:1000});
     return validCount(n)?n:null;
@@ -121,8 +125,18 @@ function createMemberControls({getPage,sameGroup,checkGroup,checkOrigin,infoHead
       panel=modal;
     }else{
       const drawer=visible(page().locator('[data-testid="drawer-right"],#side,aside,[role="complementary"]').filter({has:h}));
-      if(!await oneVisible(drawer))return null;
-      panel=drawer;
+      if(await oneVisible(drawer))panel=drawer;
+      else if(recovery&&!await drawer.count()&&await oneVisible(h)){
+        // A newer layout can omit the dialog/drawer role. Recover only
+        // a bounded ancestor of the exact picker heading plus its own
+        // editable search, not a page-wide or chat composer scope.
+        const search=page().locator('input[type="text"],input[type="search"],[contenteditable="true"],[role="searchbox"]').filter({visible:true});
+        const candidates=h.locator('xpath=ancestor::*[self::div or self::section or self::aside]').filter({has:search}).filter({visible:true});
+        if(!await candidates.count())return null;
+        panel=candidates.last();
+        const box=await panel.boundingBox({timeout:1000}).catch(()=>null);
+        if(!box||box.width>900||box.height>1200||await panel.locator("#main,#side").count())return null;
+      }else return null;
     }
     if(!await oneVisible(visible(panel.getByText(PICKER_HEADING).and(h))))return null;
     if(await visible(panel.getByText("Group info",{exact:true})).count())return null;
@@ -182,6 +196,39 @@ function createMemberControls({getPage,sameGroup,checkGroup,checkOrigin,infoHead
     checkOrigin(signal);
     try{await button.click({timeout:4000});}catch{/* No repeat navigation click. */}
   }
+  async function openLearnedPicker(name,signal,onProgress){
+    await checkGroup(name,signal);
+    if(await picker())return true;
+    const panel=await infoPanel(name);
+    const learned=panel?await recovery.discover("member_picker",panel,signal):null;
+    if(learned?.locator){
+      onProgress("Opening Add members using UI "+learned.source+".");
+      try{
+        await recovery.clickNavigation("member_picker",panel,learned,signal,()=>checkGroup(name,signal));
+      }catch{/* No automatic repeat, even if the click reported failure. */}
+      const opened=await waitFor(async()=>{await sameGroup(name,signal);return picker();},signal,5000);
+      if(opened){
+        if(recovery.verified("member_picker",learned.descriptor))onProgress("Member picker verified; navigation locator recorded locally.");
+        return true;
+      }
+      recovery.failed("member_picker",learned.descriptor);
+    }else if(!learned?.ambiguous){
+      await openPicker(name,signal);
+      const opened=await waitFor(async()=>{await sameGroup(name,signal);return picker();},signal,4000);
+      if(opened)return true;
+    }
+    await sameGroup(name,signal);
+    const scope=await oneVisible(infoHeading())?await infoPanel(name):null;
+    const teaching=scope?await recovery.teach("member_picker",scope,signal).catch(()=>null):null;
+    let completed=false;
+    try{
+      onProgress("Learning mode: in the exact group's Group info, open Add members only. Do not select or submit yet. Waiting to verify the picker.");
+      completed=!!await waitFor(async()=>{await sameGroup(name,signal);return picker();},signal,300000);
+      return completed;
+    }finally{
+      if(teaching&&await teaching.finish(completed))onProgress("Learned manually demonstrated Add members navigation.");
+    }
+  }
   async function checkMember(name,kind,signal){
     await sameGroup(name,signal);
     const current=await preparedPicker();
@@ -202,13 +249,16 @@ function createMemberControls({getPage,sameGroup,checkGroup,checkOrigin,infoHead
   }
   return {
     async prepareMember(name,signal,onProgress){
+      if(recovery)onProgress("Checking the exact Group info and its member count before opening Add members.");
       initialCount=await memberCount(name,signal);
       if(!validCount(initialCount)){
         onProgress("Waiting for the exact Group info and its numeric member count. Keep Group info open.");
         initialCount=await waitFor(()=>memberCount(name,signal),signal,300000);
       }
       if(!validCount(initialCount))return {ready:false};
-      await openPicker(name,signal);
+      if(recovery){
+        if(!await openLearnedPicker(name,signal,onProgress))return {ready:false};
+      }else await openPicker(name,signal);
       onProgress("In WhatsApp, open Add members if needed and select exactly one person who agreed to join this group. Do not click Add, Next or the checkmark. Waiting for a verified single selection.");
       const ready=await waitFor(async()=>{await sameGroup(name,signal);return preparedPicker();},signal,300000);
       if(!ready)return {ready:false};
